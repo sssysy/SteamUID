@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-cn">
+<head>
+<meta charset="UTF-8">
+<style>
+{{ styles }}
+body {
+  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "WenQuanYi Zen Hei", sans-serif;
+}
+/* 画布宽与网格列宽随玩家人数由 Python 侧动态注入 */
+.pk-card {
+  width: {{ canvas_width }}px;
+  padding: 24px {{ card_pad_x }}px 18px;
+  background-image: linear-gradient(180deg, rgba(13, 17, 24, 0.35) 0%, rgba(9, 11, 16, 0.72) 100%){% if bg_url %}, url('{{ bg_url }}'){% endif %};
+}
+.pk-grid-row {
+  grid-template-columns: {{ left_col_width }}px repeat({{ player_count }}, {{ player_col_width }}px);
+  column-gap: {{ col_gap }}px;
+}
+</style>
+</head>
+<body>
+<div class="pk-card" id="steam-pk-card">
+  <div class="pk-grid-row pk-header">
+    <div class="pk-title-box">
+      <div class="pk-title">{{ title }}</div>
+    </div>
+    {{ pills_html }}
+  </div>
+
+  <div class="pk-grid-row total-row">
+    <div class="row-left-label">
+      <div class="row-left-title">总游戏时长</div>
+      <div class="row-left-sub">库内全部游戏累计</div>
+    </div>
+    {{ total_cells_html }}
+  </div>
+
+  <div class="section-bar">
+    <div class="section-label">共有游戏 PK</div>
+    <div class="section-hint">{{ common_hint }}</div>
+  </div>
+  <div class="common-list">{{ common_rows_html }}</div>
+
+  <div class="section-bar">
+    <div class="section-label">游玩时间最长</div>
+    <div class="section-hint">{{ longest_hint }}</div>
+  </div>
+  <div class="longest-list">{{ longest_rows_html }}</div>
+
+  {{ footer_html }}
+</div>
+</body>
+</html>

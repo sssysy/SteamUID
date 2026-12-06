@@ -1,0 +1,297 @@
+/* ============================================================
+   SteamUID 页面样式 - pk；药丸与页脚为公共组件，见 common.css
+   ============================================================ */
+
+.pk-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background-color: #171a21;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  color: #ffffff;
+}
+
+/* 顶部与所有数据区共用同一套网格列，列定义由模板注入 */
+.pk-grid-row {
+  display: grid;
+  align-items: center;
+}
+
+.pk-header {
+  margin-bottom: 18px;
+}
+
+.pk-title-box {
+  display: flex;
+  align-items: center;
+}
+
+.pk-title {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+}
+
+/* 药丸本体复用 common.css，这里只把外层宽度铺满所属列 */
+.pk-header .pill-item {
+  width: 100%;
+}
+
+.pk-pill-wrap {
+  width: 100%;
+  min-width: 0;
+}
+
+.pk-pill-wrap.is-winner .steam-name {
+  color: #f2c14e;
+  text-shadow: 0 1px 6px rgba(242, 193, 78, 0.3);
+}
+
+/* 区块标题行 */
+.section-bar {
+  margin-top: 16px;
+  margin-bottom: 8px;
+  padding: 0 2px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.section-label {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: #9aa4ae;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+
+.section-hint {
+  font-size: 12.5px;
+  color: #8f98a0;
+}
+
+/* 总游戏时长 */
+.total-row {
+  padding: 12px 0;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.row-left-label {
+  padding-left: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.row-left-title {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: #e6edf3;
+}
+
+.row-left-sub {
+  font-size: 12px;
+  color: #8f98a0;
+}
+
+.total-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 0 14px;
+}
+
+.total-hours {
+  font-size: 23px;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.15;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
+}
+
+.total-games {
+  font-size: 12px;
+  color: #8f98a0;
+}
+
+.total-bar-wrap {
+  width: 100%;
+  height: 5px;
+  margin-top: 2px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.42);
+  overflow: hidden;
+}
+
+.total-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: #66c0f4;
+}
+
+.total-bar-fill.is-winner {
+  background: linear-gradient(90deg, #d89b28, #f2c14e);
+}
+
+/* 共有游戏 PK */
+.common-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.common-row {
+  padding: 4px 0;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.common-row:nth-child(even) {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.item-main {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-right: 8px;
+}
+
+.thumb-box {
+  width: 72px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: #11141a;
+}
+
+.thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.item-name {
+  margin-left: 12px;
+  font-size: 15px;
+  font-weight: 500;
+  color: #f3f3f3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+}
+
+.common-cell {
+  text-align: center;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.section-empty {
+  padding: 18px 0;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+  text-align: center;
+  font-size: 13.5px;
+  color: #8f98a0;
+}
+
+/* 游玩时间最长 */
+.longest-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.longest-row {
+  padding: 4px 0;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.longest-row:nth-child(even) {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.longest-rank-label {
+  padding-left: 14px;
+  display: flex;
+  align-items: center;
+}
+
+.rank-num {
+  font-size: 16px;
+  font-weight: 700;
+  color: #5cbe32;
+}
+
+.longest-cell {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 8px;
+  min-width: 0;
+}
+
+.longest-cell.is-dash {
+  justify-content: center;
+}
+
+.longest-thumb {
+  width: 56px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 3px;
+  overflow: hidden;
+  background: #11141a;
+}
+
+.longest-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.longest-name {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #f3f3f3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+
+.longest-time {
+  margin-top: 1px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #cfd8e3;
+  line-height: 1.2;
+}
+
+/* 获胜方金黄色高亮；未公开/缺项用弱化灰 */
+.win-gold {
+  color: #f2c14e !important;
+  text-shadow: 0 1px 6px rgba(242, 193, 78, 0.3);
+}
+
+.muted-dash {
+  color: #8f98a0;
+}
+
+/* footer 本体是公共组件，这里只补上内边距 */
+.pk-card .card-footer {
+  padding-top: 18px;
+}

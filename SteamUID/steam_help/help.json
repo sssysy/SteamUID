@@ -237,6 +237,15 @@
         "need_ck": false,
         "need_sk": false,
         "need_admin": false
+      },
+      {
+        "name": "时长PK",
+        "desc": "对比 2 至 5 位玩家的官方游戏时长",
+        "eg": "pk 目标",
+        "highlight": 6,
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": false
       }
     ]
   },
