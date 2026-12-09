@@ -1,4 +1,4 @@
-"""批量绑定：解析用户与 Steam 账号对，并跳过会话内已存在的绑定。"""
+"""批量绑定：解析用户与 Steam 账号对，并跳过同平台已存在的绑定。"""
 
 import re
 from dataclasses import dataclass
@@ -7,9 +7,9 @@ from collections.abc import Sequence
 from gsuid_core.models import Event
 
 from ..steam_config import SteamConfig
-from ..utils.helper.bind import add_bind, get_binds, session_ids
+from ..utils.helper.bind import add_bind
 from ..utils.helper.steamid import auto2steamid64
-from ..utils.database.model_bind import SteamBind
+from ..utils.database.model_bind import SteamUserBind
 
 _ADMIN_PM = 3
 _SEPARATOR_RE = re.compile(r"[,，]")
@@ -62,29 +62,15 @@ def parse_batch_bind(raw: str) -> list[BatchBindTarget]:
 
 
 async def batch_bind_accounts(ev: Event, targets: Sequence[BatchBindTarget]) -> BatchBindResult:
-    """逐项写入绑定并建立默认订阅；已存在的绑定跳过并记录冲突用户。"""
+    """逐项写入全局绑定并建立当前会话默认订阅；同平台已存在时跳过并记录冲突用户。"""
     defaults = SteamConfig.get_config("DefaultNotifyTypes").data
-    bot_id, bot_self_id, group_id = session_ids(ev)
-    existing_by_user: dict[str, set[str]] = {}
-    owner_by_steamid: dict[str, str] = {}
-    if group_id:
-        for bind in await SteamBind.get_binds_by_group(bot_id, bot_self_id, group_id):
-            owner_by_steamid[bind.steamid64] = bind.user_id
-
     bound = 0
     conflicts: list[str] = []
     for target in targets:
-        if target.user_id not in existing_by_user:
-            existing_by_user[target.user_id] = {bind.steamid64 for bind in await get_binds(ev, target.user_id)}
-        already_bound = target.steamid64 in existing_by_user[target.user_id]
-        owner = owner_by_steamid[target.steamid64] if target.steamid64 in owner_by_steamid else None
-        if already_bound or (owner is not None and owner != target.user_id):
+        if await SteamUserBind.get_bind_by_steamid(ev.bot_id, target.steamid64) is not None:
             conflicts.append(target.user_id)
             continue
 
         await add_bind(ev, target.user_id, target.steamid64, defaults)
-        existing_by_user[target.user_id].add(target.steamid64)
-        if group_id:
-            owner_by_steamid[target.steamid64] = target.user_id
         bound += 1
     return BatchBindResult(bound=bound, conflicts=tuple(conflicts))

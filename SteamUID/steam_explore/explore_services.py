@@ -19,7 +19,7 @@ from ..utils.helper.bind import get_binds
 from ..utils.helper.config import hide_id, store_base
 from ..utils.helper.auth_token import renew_access_token
 from ..utils.database.model_auth import SteamAuth
-from ..utils.database.model_bind import SteamBind
+from ..utils.database.model_bind import SteamUserBind
 from ..utils.helper.store_session import StoreSession, make_store_session, has_store_credentials
 
 _TAG = "[Steam·探索队列]"
@@ -172,7 +172,7 @@ def _report_text(outcomes: Sequence[QueueOutcome]) -> str:
 
 
 async def run_manual_queue(bot: Bot, ev: Event) -> None:
-    """steam探索队列：立即对该会话内该用户绑定的全部账号执行探索队列。"""
+    """steam探索队列：立即对该用户绑定的全部账号执行探索队列。"""
     binds = await get_binds(ev, ev.user_id)
     steamids = _unique([bind.steamid64 for bind in binds if bind.steamid64])
     if not steamids:
@@ -215,14 +215,9 @@ async def toggle_auto_queue(bot: Bot, ev: Event, enable: bool) -> None:
     await bot.send("已关闭自动探索队列")
 
 
-async def _session_steamids(sub: Subscribe) -> list[str]:
-    """订阅所属会话内该用户绑定的全部账号；无绑定返回空表。"""
-    binds = await SteamBind.get_binds_by_session(
-        sub.user_id,
-        sub.bot_id,
-        sub.bot_self_id or "",
-        sub.group_id or "",
-    )
+async def _user_steamids(sub: Subscribe) -> list[str]:
+    """订阅者在当前平台绑定的全部账号；无绑定返回空表。"""
+    binds = await SteamUserBind.get_binds_by_user(sub.user_id, sub.bot_id)
     return _unique([bind.steamid64 for bind in binds if bind.steamid64])
 
 
@@ -259,9 +254,9 @@ async def _auto_queue_once() -> None:
     user_subs: dict[tuple[str, str, str], Subscribe] = {}
     user_accounts: dict[tuple[str, str, str], list[str]] = {}
     for sub in subs:
-        steamids = await _session_steamids(sub)
+        steamids = await _user_steamids(sub)
         if not steamids:
-            logger.info(f"{_TAG} 用户 {sub.user_id} 在当前会话无绑定账号，跳过")
+            logger.info(f"{_TAG} 用户 {sub.user_id} 无绑定账号，跳过")
             continue
         if sub.user_type == "group" and sub.group_id:
             group_key = (sub.bot_id, sub.bot_self_id or "", sub.group_id)

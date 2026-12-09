@@ -158,8 +158,8 @@ async def build_wishlist_card(ev: Event, *, allow_at: bool) -> bytes:
     steamid64 = await get_main_steamid64(ev, user_id)
     if steamid64 is None:
         if user_id == ev.user_id:
-            raise ValueError("您在当前群未绑定 Steam 账号，请先绑定")
-        raise ValueError("对方在当前群未绑定 Steam 账号")
+            raise ValueError("您未绑定 Steam 账号，请先绑定")
+        raise ValueError("对方未绑定 Steam 账号")
 
     limit = parse_limit(ev.text.split())
     items = await _fetch_items(steamid64, own_account=user_id == ev.user_id)

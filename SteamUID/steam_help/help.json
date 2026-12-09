@@ -13,7 +13,7 @@
       },
       {
         "name": "解绑账号",
-        "desc": "解绑当前会话选中的 Steam 账号",
+        "desc": "解绑已绑定的 Steam 账号",
         "eg": "解绑",
         "highlight": 6,
         "need_ck": false,
@@ -31,7 +31,7 @@
       },
       {
         "name": "查看账号",
-        "desc": "查看会话内已绑定的 Steam 账号",
+        "desc": "查看已绑定的 Steam 账号",
         "eg": "查看",
         "highlight": 6,
         "need_ck": false,

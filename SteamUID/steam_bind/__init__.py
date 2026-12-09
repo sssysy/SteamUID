@@ -24,7 +24,7 @@ bind_sv = SV("Steam绑定账号")
 @bind_sv.on_prefix("批量绑定", block=True)
 @command_guard
 async def steam_batch_bind(bot: Bot, ev: Event) -> None:
-    """steam批量绑定<用户id/steamid>,...：管理员批量写入当前会话绑定。"""
+    """steam批量绑定<用户id/steamid>,...：管理员批量写入全局绑定并建立当前会话默认订阅。"""
     ensure_admin(ev)
     result = await batch_bind_accounts(ev, parse_batch_bind(ev.text))
     lines = [f"批量绑定执行完毕，已绑定 {result.bound} 个账户"]
@@ -76,5 +76,5 @@ async def steam_switch(bot: Bot, ev: Event) -> None:
 @bind_sv.on_fullmatch("刷新用户", block=True)
 @command_guard
 async def steam_refresh_user(bot: Bot, ev: Event) -> None:
-    """steam刷新用户：重拉当前会话绑定账号的资料并重发卡片。"""
+    """steam刷新用户：重拉已绑定账号的资料并重发卡片。"""
     await refresh_bind_card(bot, ev, ev.user_id)

@@ -1,23 +1,30 @@
-"""Steam 用户绑定表与全部处理逻辑。"""
+"""Steam 用户全局绑定表与全部处理逻辑。"""
 
 from typing import Literal, TypeVar, Optional, Sequence, NamedTuple
 from dataclasses import dataclass
 from collections.abc import Mapping
 
 from sqlmodel import Field, col, select
-from sqlalchemy import UniqueConstraint, text, delete, update, inspect
+from sqlalchemy import Index, UniqueConstraint, text, delete, update, inspect
 from sqlalchemy.engine import Connection, CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gsuid_core.logger import logger
 from gsuid_core.webconsole.mount_app import PageSchema, GsAdminModel, site
 from gsuid_core.utils.database.base_models import Bind, with_session
 
 from .model_auth import SteamAuth
+from .model_poll import SteamPoll
 
-T_SteamBind = TypeVar("T_SteamBind", bound="SteamBind")
+T_SteamUserBind = TypeVar("T_SteamUserBind", bound="SteamUserBind")
 
-# 1.0 把推送开关写在这张表里；2.0 已改用框架订阅表，这里只供一次性迁移读取
+_TAG = "[Steam·数据迁移]"
+_MIGRATION_TASK = "数据迁移"
+_MIGRATION_KEY = "global_bind_v1"
+
+# 旧表 steambind 仅用于一次性绑定迁移与 1.0 订阅迁移只读扫描
 _LEGACY_TABLE = "steambind"
+_LEGACY_BIND_COLUMNS: tuple[str, ...] = ("id", "user_id", "bot_id", "steamid64")
 _LEGACY_REQUIRED_COLUMNS: tuple[str, ...] = (
     "user_id",
     "bot_id",
@@ -56,6 +63,62 @@ class LegacyPushScan(NamedTuple):
     skipped: int
 
 
+class LegacyBindMigrationResult(NamedTuple):
+    """旧 steambind 迁移结果：是否已跳过、迁入条数、同人合并条数、异人冲突条数。"""
+
+    skipped: bool
+    migrated: int
+    merged: int
+    conflicts: int
+
+
+@dataclass(frozen=True)
+class _LegacyBindRow:
+    """旧 steambind 中用于迁移到全局绑定表的单行数据。"""
+
+    row_id: int
+    user_id: str
+    bot_id: str
+    group_id: str
+    steamid64: str
+    is_main_id: bool
+
+
+@dataclass(frozen=True)
+class _MergedBindCandidate:
+    """按 (bot_id, steamid64) 去重合并后的单条候选记录。"""
+
+    user_id: str
+    bot_id: str
+    steamid64: str
+    groups: str
+    is_main_id: bool
+    first_id: int
+    last_id: int
+
+
+def split_groups(raw: str | None) -> list[str]:
+    """把下划线拼接的群号串拆成保序去重列表。"""
+    if not raw:
+        return []
+    return list(dict.fromkeys(part for part in raw.split("_") if part))
+
+
+def merge_groups(*raws: str | None) -> str:
+    """合并多份群号串并保序去重。"""
+    merged: list[str] = []
+    for raw in raws:
+        for group_id in split_groups(raw):
+            if group_id not in merged:
+                merged.append(group_id)
+    return "_".join(merged)
+
+
+def has_group(raw: str | None, group_id: str) -> bool:
+    """精确判断群号串是否包含目标 group_id，避免子串误命中。"""
+    return bool(group_id) and group_id in split_groups(raw)
+
+
 def _legacy_columns(sync_conn: Connection) -> list[str]:
     """steambind 的实际列名；表不存在时为空。"""
     inspector = inspect(sync_conn)
@@ -71,6 +134,12 @@ def _legacy_columns(sync_conn: Connection) -> list[str]:
 
 def _as_text(value: object) -> str | None:
     return value if isinstance(value, str) else None
+
+
+def _as_int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    return value if isinstance(value, int) else None
 
 
 def _as_flag(value: object) -> bool | None:
@@ -137,140 +206,258 @@ def _to_legacy_row(raw: Mapping[str, object], columns: frozenset[str]) -> Legacy
     )
 
 
-class SteamBind(Bind, table=True):
-    """群内 user 与 steamid64 的绑定，唯一键为会话四元组加 steamid64。"""
+def _to_legacy_bind_row(raw: Mapping[str, object], columns: frozenset[str]) -> _LegacyBindRow | None:
+    """校验旧 steambind 的绑定字段，缺失核心字段的行跳过。"""
+    row_id = _as_int(raw["id"])
+    user_id = _as_text(raw["user_id"])
+    bot_id = _as_text(raw["bot_id"])
+    steamid64 = _as_text(raw["steamid64"])
+    if row_id is None or not user_id or not bot_id or not steamid64:
+        return None
+
+    group_raw = raw["group_id"] if "group_id" in columns else None
+    group_id = group_raw if isinstance(group_raw, str) else ""
+    main_raw = raw["is_main_id"] if "is_main_id" in columns else False
+    is_main = _as_flag(main_raw)
+    return _LegacyBindRow(
+        row_id=row_id,
+        user_id=user_id,
+        bot_id=bot_id,
+        group_id=group_id,
+        steamid64=steamid64,
+        is_main_id=bool(is_main) if is_main is not None else False,
+    )
+
+
+def _merge_legacy_rows(rows: Sequence[_LegacyBindRow]) -> tuple[list[_MergedBindCandidate], int, int]:
+    """按 (bot_id, steamid64) 去重合并；多用户冲突保留最新绑定（最大 id）。"""
+    by_steamid: dict[tuple[str, str], list[_LegacyBindRow]] = {}
+    for row in rows:
+        key = (row.bot_id, row.steamid64)
+        if key in by_steamid:
+            by_steamid[key].append(row)
+        else:
+            by_steamid[key] = [row]
+
+    candidates: list[_MergedBindCandidate] = []
+    merged = 0
+    conflicts = 0
+    for (bot_id, steamid64), group in by_steamid.items():
+        winner_user_id = group[-1].user_id
+        dropped_users = list(dict.fromkeys(r.user_id for r in group if r.user_id != winner_user_id))
+        if dropped_users:
+            conflicts += len(dropped_users)
+            logger.warning(
+                f"{_TAG} Steam账号 {steamid64} (bot={bot_id}) 存在多用户绑定冲突，"
+                f"保留最新用户 {winner_user_id}，忽略旧用户 {','.join(dropped_users)}"
+            )
+
+        owner_rows = [r for r in group if r.user_id == winner_user_id]
+        if len(owner_rows) > 1:
+            merged += len(owner_rows) - 1
+
+        candidates.append(
+            _MergedBindCandidate(
+                user_id=winner_user_id,
+                bot_id=bot_id,
+                steamid64=steamid64,
+                groups=merge_groups(*(r.group_id for r in owner_rows)),
+                is_main_id=any(r.is_main_id for r in owner_rows),
+                first_id=owner_rows[0].row_id,
+                last_id=owner_rows[-1].row_id,
+            )
+        )
+    return candidates, merged, conflicts
+
+
+class SteamUserBind(Bind, table=True):
+    """用户与 steamid64 的全局绑定；同 bot 下 steamid64 唯一，group_id 存活跃群列表。"""
 
     __table_args__ = (
-        UniqueConstraint(
-            "user_id",
-            "bot_id",
-            "bot_self_id",
-            "group_id",
-            "steamid64",
-            name="uq_steambind_session_steamid",
-        ),
+        UniqueConstraint("bot_id", "steamid64", name="uq_steamuserbind_bot_steamid"),
+        Index("ix_steamuserbind_user_bot", "user_id", "bot_id"),
         {"extend_existing": True},
     )
 
-    WS_BOT_ID: Optional[str] = Field(default=None, title="WS机器人ID")
-    bot_self_id: str = Field(default="", title="机器人自身ID")
-    # 复用 1.0 遗留表时该列 NOT NULL，新建行必须给值
-    user_type: str = Field(default="", title="用户类型")
     steamid64: str = Field(default="", index=True, title="SteamID64")
     is_main_id: bool = Field(default=False, title="是否主ID")
 
     @classmethod
     @with_session
     async def upsert_bind(
-        cls: type[T_SteamBind],
+        cls: type[T_SteamUserBind],
         session: AsyncSession,
         user_id: str,
         bot_id: str,
-        bot_self_id: str,
-        group_id: str,
-        user_type: str,
         steamid64: str,
-        WS_BOT_ID: Optional[str] = None,
-        is_main_id: bool = False,
-    ) -> None:
-        """写入或刷新绑定；置主ID时先清掉同会话其余主ID。"""
-        if is_main_id:
-            await session.execute(
-                update(cls)
-                .where(
-                    col(cls.user_id) == user_id,
-                    col(cls.bot_id) == bot_id,
-                    col(cls.bot_self_id) == bot_self_id,
-                    col(cls.group_id) == group_id,
-                    col(cls.is_main_id).is_(True),
-                )
-                .values(is_main_id=False)
-            )
-
-        result = await session.execute(
-            select(cls).where(
-                col(cls.user_id) == user_id,
-                col(cls.bot_id) == bot_id,
-                col(cls.bot_self_id) == bot_self_id,
-                col(cls.group_id) == group_id,
-                col(cls.steamid64) == steamid64,
-            )
+        group_id: str = "",
+        is_main_id: bool = True,
+        replace_owner: bool = False,
+    ) -> Optional[str]:
+        """写入或转移绑定；返回被覆盖的旧归属 user_id（无覆盖返回 None）。"""
+        existing = (
+            (await session.execute(select(cls).where(col(cls.bot_id) == bot_id, col(cls.steamid64) == steamid64)))
+            .scalars()
+            .first()
         )
-        row = result.scalars().first()
-        if row is None:
+
+        replaced_user_id: str | None = None
+        if existing is not None and existing.user_id != user_id:
+            if not replace_owner:
+                raise ValueError("该账户已被其他用户绑定")
+            replaced_user_id = existing.user_id
+            old_was_main = existing.is_main_id
+            # 必须先 flush 释放 (bot_id, steamid64) 唯一约束槽位，再插入新归属行
+            await session.delete(existing)
+            await session.flush()
+            if old_was_main:
+                old_remaining = (
+                    (
+                        await session.execute(
+                            select(cls)
+                            .where(col(cls.user_id) == replaced_user_id, col(cls.bot_id) == bot_id)
+                            .order_by(col(cls.id).asc())
+                        )
+                    )
+                    .scalars()
+                    .first()
+                )
+                if old_remaining is not None:
+                    old_remaining.is_main_id = True
+                    session.add(old_remaining)
+            existing = None
+
+        user_rows = list(
+            (
+                await session.execute(
+                    select(cls)
+                    .where(col(cls.user_id) == user_id, col(cls.bot_id) == bot_id)
+                    .order_by(col(cls.id).asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        merged_groups = merge_groups(*(row.group_id for row in user_rows), group_id)
+
+        if existing is None:
+            make_main = is_main_id or not user_rows
+            for row in user_rows:
+                changed = False
+                if row.group_id != merged_groups:
+                    row.group_id = merged_groups
+                    changed = True
+                if make_main and row.is_main_id:
+                    row.is_main_id = False
+                    changed = True
+                if changed:
+                    session.add(row)
             session.add(
                 cls(
                     user_id=user_id,
                     bot_id=bot_id,
-                    bot_self_id=bot_self_id,
-                    group_id=group_id,
-                    user_type=user_type,
+                    group_id=merged_groups,
                     steamid64=steamid64,
-                    WS_BOT_ID=WS_BOT_ID,
-                    is_main_id=is_main_id,
+                    is_main_id=make_main,
                 )
             )
-            return
+            return replaced_user_id
 
-        row.WS_BOT_ID = WS_BOT_ID
-        row.is_main_id = is_main_id
-        session.add(row)
+        for row in user_rows:
+            changed = False
+            if row.group_id != merged_groups:
+                row.group_id = merged_groups
+                changed = True
+            if is_main_id and row.id != existing.id and row.is_main_id:
+                row.is_main_id = False
+                changed = True
+            if changed:
+                session.add(row)
+        existing.group_id = merged_groups
+        if is_main_id:
+            existing.is_main_id = True
+        session.add(existing)
+        return replaced_user_id
 
     @classmethod
     @with_session
-    async def get_binds_by_session(
-        cls: type[T_SteamBind],
+    async def add_group(
+        cls: type[T_SteamUserBind],
         session: AsyncSession,
         user_id: str,
         bot_id: str,
-        bot_self_id: str,
         group_id: str,
-    ) -> list[T_SteamBind]:
+    ) -> None:
+        """把当前群号追加到该用户的全部绑定行，已有则跳过。"""
+        if not group_id:
+            return
+        rows = list(
+            (await session.execute(select(cls).where(col(cls.user_id) == user_id, col(cls.bot_id) == bot_id)))
+            .scalars()
+            .all()
+        )
+        if not rows:
+            return
+        merged = merge_groups(*(row.group_id for row in rows), group_id)
+        for row in rows:
+            if row.group_id != merged:
+                row.group_id = merged
+                session.add(row)
+
+    @classmethod
+    @with_session
+    async def get_binds_by_user(
+        cls: type[T_SteamUserBind],
+        session: AsyncSession,
+        user_id: str,
+        bot_id: str,
+    ) -> list[T_SteamUserBind]:
         result = await session.execute(
-            select(cls).where(
-                col(cls.user_id) == user_id,
-                col(cls.bot_id) == bot_id,
-                col(cls.bot_self_id) == bot_self_id,
-                col(cls.group_id) == group_id,
-            )
+            select(cls).where(col(cls.user_id) == user_id, col(cls.bot_id) == bot_id).order_by(col(cls.id).asc())
         )
         return list(result.scalars().all())
+
+    @classmethod
+    @with_session
+    async def get_bind_by_steamid(
+        cls: type[T_SteamUserBind],
+        session: AsyncSession,
+        bot_id: str,
+        steamid64: str,
+    ) -> Optional[T_SteamUserBind]:
+        result = await session.execute(select(cls).where(col(cls.bot_id) == bot_id, col(cls.steamid64) == steamid64))
+        return result.scalars().first()
 
     @classmethod
     @with_session
     async def get_binds_by_group(
-        cls: type[T_SteamBind],
+        cls: type[T_SteamUserBind],
         session: AsyncSession,
         bot_id: str,
-        bot_self_id: str,
         group_id: str,
-    ) -> list[T_SteamBind]:
-        """取该会话内该群的全部绑定。"""
+    ) -> list[T_SteamUserBind]:
+        """取该群号下的全部绑定；contains 粗筛后按 _ 精确匹配，防子串误命中。"""
+        if not group_id:
+            return []
         result = await session.execute(
-            select(cls).where(
-                col(cls.bot_id) == bot_id,
-                col(cls.bot_self_id) == bot_self_id,
-                col(cls.group_id) == group_id,
-            )
+            select(cls)
+            .where(col(cls.bot_id) == bot_id, col(cls.group_id).contains(group_id))
+            .order_by(col(cls.id).asc())
         )
-        return list(result.scalars().all())
+        return [row for row in result.scalars().all() if has_group(row.group_id, group_id)]
 
     @classmethod
     @with_session
     async def get_main_bind(
-        cls: type[T_SteamBind],
+        cls: type[T_SteamUserBind],
         session: AsyncSession,
         user_id: str,
         bot_id: str,
-        bot_self_id: str,
-        group_id: str,
-    ) -> Optional[T_SteamBind]:
+    ) -> Optional[T_SteamUserBind]:
         result = await session.execute(
             select(cls).where(
                 col(cls.user_id) == user_id,
                 col(cls.bot_id) == bot_id,
-                col(cls.bot_self_id) == bot_self_id,
-                col(cls.group_id) == group_id,
                 col(cls.is_main_id).is_(True),
             )
         )
@@ -279,33 +466,24 @@ class SteamBind(Bind, table=True):
     @classmethod
     @with_session
     async def set_main_id(
-        cls: type[T_SteamBind],
+        cls: type[T_SteamUserBind],
         session: AsyncSession,
         user_id: str,
         bot_id: str,
-        bot_self_id: str,
-        group_id: str,
         steamid64: str,
     ) -> bool:
-        """切换主ID；目标不在该会话的绑定里时返回 False 且不改动。"""
+        """切换主ID；目标不在该用户绑定里时返回 False 且不改动。"""
         target = await session.execute(
             select(cls).where(
                 col(cls.user_id) == user_id,
                 col(cls.bot_id) == bot_id,
-                col(cls.bot_self_id) == bot_self_id,
-                col(cls.group_id) == group_id,
                 col(cls.steamid64) == steamid64,
             )
         )
         if target.scalars().first() is None:
             return False
 
-        scope = (
-            col(cls.user_id) == user_id,
-            col(cls.bot_id) == bot_id,
-            col(cls.bot_self_id) == bot_self_id,
-            col(cls.group_id) == group_id,
-        )
+        scope = (col(cls.user_id) == user_id, col(cls.bot_id) == bot_id)
         await session.execute(update(cls).where(*scope, col(cls.is_main_id).is_(True)).values(is_main_id=False))
         await session.execute(update(cls).where(*scope, col(cls.steamid64) == steamid64).values(is_main_id=True))
         return True
@@ -313,7 +491,7 @@ class SteamBind(Bind, table=True):
     @classmethod
     @with_session
     async def get_all_steamids(
-        cls: type[T_SteamBind],
+        cls: type[T_SteamUserBind],
         session: AsyncSession,
     ) -> list[str]:
         result = await session.execute(select(col(cls.steamid64)).distinct())
@@ -321,46 +499,123 @@ class SteamBind(Bind, table=True):
 
     @classmethod
     @with_session
-    async def get_binds_by_steamids(
-        cls: type[T_SteamBind],
-        session: AsyncSession,
-        steamid64s: Sequence[str],
-    ) -> list[T_SteamBind]:
-        if not steamid64s:
-            return []
-        result = await session.execute(select(cls).where(col(cls.steamid64).in_(list(steamid64s))))
-        return list(result.scalars().all())
-
-    @classmethod
-    @with_session
     async def delete_bind(
-        cls: type[T_SteamBind],
+        cls: type[T_SteamUserBind],
         session: AsyncSession,
         user_id: str,
         bot_id: str,
-        bot_self_id: str,
-        group_id: str,
         steamid64: str,
     ) -> int:
-        """解绑；该 steamid 再无绑定引用时连带删除登录凭证。"""
+        """解绑；若解绑后失去主账号则补设首位为主账号，全库无引用时连带删登录凭据。"""
         result = await session.execute(
             delete(cls).where(
                 col(cls.user_id) == user_id,
                 col(cls.bot_id) == bot_id,
-                col(cls.bot_self_id) == bot_self_id,
-                col(cls.group_id) == group_id,
                 col(cls.steamid64) == steamid64,
             )
         )
+        deleted = result.rowcount if isinstance(result, CursorResult) else 0
+        if deleted > 0:
+            user_rows = list(
+                (
+                    await session.execute(
+                        select(cls)
+                        .where(col(cls.user_id) == user_id, col(cls.bot_id) == bot_id)
+                        .order_by(col(cls.id).asc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if user_rows and not any(row.is_main_id for row in user_rows):
+                user_rows[0].is_main_id = True
+                session.add(user_rows[0])
+
         remain = await session.execute(select(col(cls.id)).where(col(cls.steamid64) == steamid64).limit(1))
         if remain.scalars().first() is None:
             await session.execute(delete(SteamAuth).where(col(SteamAuth.steamid64) == steamid64))
-        return result.rowcount if isinstance(result, CursorResult) else 0
+        return deleted
+
+    @classmethod
+    @with_session
+    async def migrate_from_legacy(
+        cls: type[T_SteamUserBind],
+        session: AsyncSession,
+    ) -> LegacyBindMigrationResult:
+        """一次性从旧 steambind 表去重合并迁入新表；完成后写标记防重复迁移。"""
+        marker = (
+            (
+                await session.execute(
+                    select(SteamPoll).where(
+                        col(SteamPoll.task_name) == _MIGRATION_TASK,
+                        col(SteamPoll.key) == _MIGRATION_KEY,
+                    )
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if marker is not None:
+            return LegacyBindMigrationResult(skipped=True, migrated=0, merged=0, conflicts=0)
+
+        conn = await session.connection()
+        existing_columns = frozenset(await conn.run_sync(_legacy_columns))
+        if not set(_LEGACY_BIND_COLUMNS) <= existing_columns:
+            session.add(SteamPoll(task_name=_MIGRATION_TASK, key=_MIGRATION_KEY, value="done"))
+            return LegacyBindMigrationResult(skipped=False, migrated=0, merged=0, conflicts=0)
+
+        raw_result = await session.execute(text(f"SELECT * FROM {_LEGACY_TABLE} ORDER BY id ASC"))
+        legacy_rows: list[_LegacyBindRow] = []
+        for raw in raw_result.mappings():
+            parsed = _to_legacy_bind_row(dict(raw), existing_columns)
+            if parsed is not None:
+                legacy_rows.append(parsed)
+
+        candidates, merged, conflicts = _merge_legacy_rows(legacy_rows)
+        by_user: dict[tuple[str, str], list[_MergedBindCandidate]] = {}
+        for item in candidates:
+            user_key = (item.user_id, item.bot_id)
+            if user_key in by_user:
+                by_user[user_key].append(item)
+            else:
+                by_user[user_key] = [item]
+
+        existing_keys = {
+            (bot_id, sid) for bot_id, sid in (await session.execute(select(col(cls.bot_id), col(cls.steamid64)))).all()
+        }
+
+        migrated = 0
+        for items in by_user.values():
+            ordered = sorted(items, key=lambda item: item.first_id)
+            user_groups = merge_groups(*(item.groups for item in ordered))
+            main_candidates = [item for item in ordered if item.is_main_id]
+            if main_candidates:
+                main_sid = max(main_candidates, key=lambda item: item.last_id).steamid64
+            else:
+                main_sid = ordered[0].steamid64
+
+            for item in ordered:
+                if (item.bot_id, item.steamid64) in existing_keys:
+                    continue
+                session.add(
+                    cls(
+                        user_id=item.user_id,
+                        bot_id=item.bot_id,
+                        group_id=user_groups,
+                        steamid64=item.steamid64,
+                        is_main_id=item.steamid64 == main_sid,
+                    )
+                )
+                existing_keys.add((item.bot_id, item.steamid64))
+                migrated += 1
+
+        session.add(SteamPoll(task_name=_MIGRATION_TASK, key=_MIGRATION_KEY, value="done"))
+        return LegacyBindMigrationResult(skipped=False, migrated=migrated, merged=merged, conflicts=conflicts)
 
     @classmethod
     @with_session
     async def scan_legacy_push_rows(
-        cls: type[T_SteamBind],
+        cls: type[T_SteamUserBind],
         session: AsyncSession,
     ) -> LegacyPushScan | None:
         """扫描 1.0 遗留推送开关；数据库异常时返回 None 交命令层提示。"""
@@ -384,7 +639,7 @@ class SteamBind(Bind, table=True):
 
 
 @site.register_admin
-class SteamBindAdmin(GsAdminModel):
+class SteamUserBindAdmin(GsAdminModel):
     pk_name = "id"
     page_schema = PageSchema(label="Steam绑定管理", icon="fa fa-users")
-    model = SteamBind
+    model = SteamUserBind

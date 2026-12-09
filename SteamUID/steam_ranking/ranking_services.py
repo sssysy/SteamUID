@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from gsuid_core.logger import logger
 from gsuid_core.models import Event
 
-from ..utils.helper.bind import get_binds, session_ids
+from ..utils.helper.bind import get_binds
 from ..utils.helper.game import resolve_game_ref
 from ..utils.helper.config import region_cc, region_lang, griddb_cover_key
 from ..utils.helper.command import resolve_viewer
@@ -22,7 +22,7 @@ from ..utils.helper.game_detail import (
     preferred_game_name,
     preferred_game_names,
 )
-from ..utils.database.model_bind import SteamBind
+from ..utils.database.model_bind import SteamUserBind
 from ..utils.render.html.account_pill import PillAccount
 from ..utils.render.html.game_ranking import GameRankingEntry, render_game_ranking
 from ..utils.render.html.user_ranking import (
@@ -52,7 +52,7 @@ def _limit_of(words: Sequence[str]) -> int:
     return _DEFAULT_LIMIT
 
 
-def _steamid_user_map(binds: Sequence[SteamBind]) -> dict[str, str]:
+def _steamid_user_map(binds: Sequence[SteamUserBind]) -> dict[str, str]:
     """steamid64 到绑定用户 ID 的映射；同账号被多人绑定时取其一。"""
     mapping: dict[str, str] = {}
     for bind in binds:
@@ -164,13 +164,12 @@ async def _user_entries(group_id: str, ranked: Sequence[tuple[str, int]]) -> lis
     ]
 
 
-async def _group_binds(ev: Event) -> tuple[str, list[SteamBind]]:
+async def _group_binds(ev: Event) -> tuple[str, list[SteamUserBind]]:
     """当前群号与该群全部绑定；私聊直接报错。"""
     if not ev.group_id:
         raise ValueError("请在群聊中使用此功能")
-    bot_id, bot_self_id, group_id = session_ids(ev)
-    binds = await SteamBind.get_binds_by_group(bot_id, bot_self_id, group_id)
-    return group_id, binds
+    binds = await SteamUserBind.get_binds_by_group(ev.bot_id, ev.group_id)
+    return ev.group_id, binds
 
 
 async def build_group_player_ranking(ev: Event) -> bytes:
@@ -270,13 +269,13 @@ async def build_self_ranking(ev: Event, *, allow_at: bool) -> bytes:
     else:
         binds = await get_binds(ev, target_user_id)
         if not binds:
-            raise ValueError("您在当前群未绑定 Steam 账号，请先绑定" if is_self else "对方在当前群未绑定 Steam 账号")
+            raise ValueError("您未绑定 Steam 账号，请先绑定" if is_self else "对方未绑定 Steam 账号")
         target_steamids = list(dict.fromkeys(bind.steamid64 for bind in binds))
 
     records = await SteamPlayRecord.get_records_by_steamids(target_steamids)
     totals = _app_totals(records)
     if not totals:
-        raise ValueError("您在当前群暂无游戏时长数据" if is_self else "对方在当前群暂无游戏时长数据")
+        raise ValueError("您暂无游戏时长数据" if is_self else "对方暂无游戏时长数据")
 
     ranked = dict(_rank_desc(totals, limit))
     entries = await _game_entries(ranked)

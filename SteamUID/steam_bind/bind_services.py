@@ -16,17 +16,17 @@ from gsuid_core.web_app import app
 
 from ..steam_config import SteamConfig
 from ..utils.api.openid import build_login_url, verify_callback, extract_steamid64
-from ..utils.helper.bind import add_bind, get_binds, remove_bind, session_ids
+from ..utils.helper.bind import add_bind, get_binds, remove_bind
 from ..utils.helper.config import hide_id, base_url
 from ..utils.helper.profile import load_profile_assets
 from ..utils.helper.steamid import auto2steamid64, steamid64_to_friend_code
 from ..utils.render.bind_card import render_bind_card_image
-from ..utils.database.model_bind import SteamBind
+from ..utils.database.model_bind import SteamUserBind
 
 _OPENID_TTL = 300.0
 _POLL_INTERVAL = 2.0
 _SUCCESS_URL = "https://github.com/sssysy/SteamUID"
-_LoginOwner = tuple[str, str, str, str]
+_LoginOwner = tuple[str, str]
 
 
 @dataclass
@@ -49,9 +49,8 @@ def _expired(session: _LoginSession) -> bool:
 
 
 def _login_owner(ev: Event, user_id: str) -> _LoginOwner:
-    """同一会话内同一目标用户的网页登录相互独占。"""
-    bot_id, bot_self_id, group_id = session_ids(ev)
-    return bot_id, bot_self_id, group_id, user_id
+    """同平台同一目标用户的网页登录相互独占。"""
+    return ev.bot_id, user_id
 
 
 @app.get("/steam/openid")
@@ -154,30 +153,27 @@ def cancel_openid_login(ev: Event, user_id: str) -> None:
             session.status = "cancelled"
 
 
-async def _assert_scope_bind_free(ev: Event, user_id: str, steamid64: str, name: str) -> None:
-    """群内该账号只允许一个人绑定，否则群维度订阅行归属不明。"""
-    if not ev.group_id:
-        return
-    bot_id, bot_self_id, group_id = session_ids(ev)
-    binds = await SteamBind.get_binds_by_group(bot_id, bot_self_id, group_id)
-    if any(bind.steamid64 == steamid64 and bind.user_id != user_id for bind in binds):
-        raise ValueError(f"该账户已被本群其他用户绑定：[{name}]")
+async def _assert_bot_bind_free(ev: Event, user_id: str, steamid64: str, name: str) -> None:
+    """同平台下同一 Steam 账号只允许一人绑定。"""
+    existing = await SteamUserBind.get_bind_by_steamid(ev.bot_id, steamid64)
+    if existing is not None and existing.user_id != user_id:
+        raise ValueError(f"该账户已被其他用户绑定：[{name}]")
 
 
 async def bind_account(ev: Event, user_id: str, steamid64: str) -> None:
-    """校验并写入绑定，新绑定设为当前账户。"""
+    """校验并写入全局绑定，新绑定设为当前账户。"""
     profile = await load_profile_assets(steamid64)
 
     binds = await get_binds(ev, user_id)
     if any(bind.steamid64 == steamid64 for bind in binds):
         raise ValueError(f"该账户已绑定：[{profile.name}]")
 
-    await _assert_scope_bind_free(ev, user_id, steamid64, profile.name)
+    await _assert_bot_bind_free(ev, user_id, steamid64, profile.name)
     await add_bind(ev, user_id, steamid64, SteamConfig.get_config("DefaultNotifyTypes").data)
 
 
 async def unbind_account(ev: Event, user_id: str, steamid64: str) -> None:
-    """删除该会话内该 steamid 的绑定。"""
+    """删除该 steamid 的全局绑定与全会话状态推送订阅。"""
     binds = await get_binds(ev, user_id)
     if not any(bind.steamid64 == steamid64 for bind in binds):
         raise ValueError("未找到该账户的绑定")
@@ -191,12 +187,12 @@ async def send_bind_card(bot: Bot, ev: Event, user_id: str, *, force: bool = Fal
     await bot.send(MessageSegment.image(image))
 
 
-def _bind_order(bind: SteamBind) -> int:
+def _bind_order(bind: SteamUserBind) -> int:
     """绑定顺序即主键顺序，与 steam查看 的卡片展示顺序一致。"""
     return bind.id
 
 
-def _next_bind(binds: Sequence[SteamBind]) -> SteamBind:
+def _next_bind(binds: Sequence[SteamUserBind]) -> SteamUserBind:
     """当前主账号的下一位，末尾回绕首位；未设主账号时取第一位。"""
     for index, bind in enumerate(binds):
         if bind.is_main_id:
@@ -204,7 +200,7 @@ def _next_bind(binds: Sequence[SteamBind]) -> SteamBind:
     return binds[0]
 
 
-def _resolve_bind(binds: Sequence[SteamBind], arg: str) -> SteamBind:
+def _resolve_bind(binds: Sequence[SteamUserBind], arg: str) -> SteamUserBind:
     """1-3 位纯数字按序号，其余按好友码 / steamid64。"""
     if arg.isdigit() and len(arg) <= 3:
         index = int(arg)
@@ -222,7 +218,7 @@ def _resolve_bind(binds: Sequence[SteamBind], arg: str) -> SteamBind:
 
 
 async def switch_account(ev: Event, user_id: str, raw_arg: str) -> str:
-    """切换当前会话主账号：按序号或好友码；无参数切到下一位。"""
+    """切换当前主账号：按序号或好友码；无参数切到下一位。"""
     binds = sorted(await get_binds(ev, user_id), key=_bind_order)
     if not binds:
         raise ValueError("请先绑定 steam 账号")
@@ -230,8 +226,7 @@ async def switch_account(ev: Event, user_id: str, raw_arg: str) -> str:
     arg = raw_arg.strip()
     target = _resolve_bind(binds, arg) if arg else _next_bind(binds)
 
-    bot_id, bot_self_id, group_id = session_ids(ev)
-    switched = await SteamBind.set_main_id(user_id, bot_id, bot_self_id, group_id, target.steamid64)
+    switched = await SteamUserBind.set_main_id(user_id, ev.bot_id, target.steamid64)
     if not switched:
         raise ValueError("切换失败，请稍后重试")
 
@@ -239,7 +234,7 @@ async def switch_account(ev: Event, user_id: str, raw_arg: str) -> str:
 
 
 async def refresh_bind_card(bot: Bot, ev: Event, user_id: str) -> None:
-    """强制重下该会话绑定账号的资料图片并重发绑定卡片。"""
+    """强制重下绑定账号的资料图片并重发绑定卡片。"""
     if not await get_binds(ev, user_id):
         raise ValueError("请先绑定 steam 账号")
     await send_bind_card(bot, ev, user_id, force=True)

@@ -1,4 +1,4 @@
-"""绑定原语：会话标识、绑定增删、订阅开关与登录态判断。
+"""绑定原语：全局绑定读写、活跃群记录、订阅开关与登录态判断。
 
 不含卡片组装：组装要用渲染层，render 在上、helper 在下，helper 不能反向引用。
 """
@@ -12,26 +12,30 @@ from gsuid_core.utils.database.models import Subscribe
 from .notify import subscribe_task_name
 from .status import NOTIFY_KINDS
 from ..database.model_auth import SteamAuth
-from ..database.model_bind import SteamBind
+from ..database.model_bind import SteamUserBind, has_group
 
 
-def session_ids(ev: Event) -> tuple[str, str, str]:
-    """绑定归属的会话标识：机器人、机器人账号、群号（私聊群号为空串）。"""
-    return ev.bot_id, ev.bot_self_id, ev.group_id or ""
+async def _record_group_if_needed(ev: Event, user_id: str, binds: Sequence[SteamUserBind]) -> None:
+    """本人在群内使用绑定数据时按需补记群号；已有记录时不触发写库。"""
+    if not ev.group_id or user_id != ev.user_id or not binds:
+        return
+    if any(not has_group(bind.group_id, ev.group_id) for bind in binds):
+        await SteamUserBind.add_group(user_id, ev.bot_id, ev.group_id)
 
 
-async def get_binds(ev: Event, user_id: str) -> list[SteamBind]:
-    """取该会话内 user_id 的全部绑定。"""
-    bot_id, bot_self_id, group_id = session_ids(ev)
-    return await SteamBind.get_binds_by_session(user_id, bot_id, bot_self_id, group_id)
+async def get_binds(ev: Event, user_id: str) -> list[SteamUserBind]:
+    """取该用户在当前平台下的全部绑定。"""
+    binds = await SteamUserBind.get_binds_by_user(user_id, ev.bot_id)
+    await _record_group_if_needed(ev, user_id, binds)
+    return binds
 
 
 async def get_main_steamid64(ev: Event, user_id: str) -> str | None:
-    """取该会话内 user_id 当前账号的 steamid64；未绑定返回 None。"""
-    bot_id, bot_self_id, group_id = session_ids(ev)
-    bind = await SteamBind.get_main_bind(user_id, bot_id, bot_self_id, group_id)
+    """取该用户在当前平台下的当前主账号 steamid64；未绑定返回 None。"""
+    bind = await SteamUserBind.get_main_bind(user_id, ev.bot_id)
     if bind is None:
         return None
+    await _record_group_if_needed(ev, user_id, (bind,))
     return bind.steamid64
 
 
@@ -134,31 +138,37 @@ async def unsubscribe_kind(ev: Event, steamid64: str, kind: str) -> None:
     await delete_scope_subscribe(ev, subscribe_task_name(kind), steamid64)
 
 
+async def unsubscribe_all_sessions(bot_id: str, steamid64: str) -> None:
+    """清除该账号在当前平台所有群与私聊的状态推送订阅。"""
+    for kind in NOTIFY_KINDS:
+        await Subscribe.delete_row(task_name=subscribe_task_name(kind), uid=steamid64, bot_id=bot_id)
+
+
 async def add_bind(
     ev: Event,
     user_id: str,
     steamid64: str,
     default_kinds: Sequence[str],
-) -> None:
-    """新增绑定并设为当前账户，同时按默认通知类型建立会话订阅。"""
-    bot_id, bot_self_id, group_id = session_ids(ev)
-    await SteamBind.upsert_bind(
+    *,
+    replace_owner: bool = False,
+) -> str | None:
+    """新增或转移全局绑定并设为主账号，同时为当前会话建立默认推送订阅。"""
+    replaced = await SteamUserBind.upsert_bind(
         user_id=user_id,
-        bot_id=bot_id,
-        bot_self_id=bot_self_id,
-        group_id=group_id,
-        user_type=ev.user_type,
+        bot_id=ev.bot_id,
         steamid64=steamid64,
-        WS_BOT_ID=ev.WS_BOT_ID,
+        group_id=ev.group_id or "",
         is_main_id=True,
+        replace_owner=replace_owner,
     )
+    if replaced is not None:
+        await unsubscribe_all_sessions(ev.bot_id, steamid64)
     for kind in default_kinds:
         await subscribe_kind(ev, steamid64, kind)
+    return replaced
 
 
 async def remove_bind(ev: Event, user_id: str, steamid64: str) -> None:
-    """删除该会话内该 steamid 的绑定，并清掉它的通知订阅。"""
-    bot_id, bot_self_id, group_id = session_ids(ev)
-    await SteamBind.delete_bind(user_id, bot_id, bot_self_id, group_id, steamid64)
-    for kind in NOTIFY_KINDS:
-        await unsubscribe_kind(ev, steamid64, kind)
+    """删除全局绑定，并清除该账号在当前平台所有会话的通知订阅。"""
+    await SteamUserBind.delete_bind(user_id, ev.bot_id, steamid64)
+    await unsubscribe_all_sessions(ev.bot_id, steamid64)

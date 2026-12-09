@@ -20,7 +20,7 @@ from ..utils.helper.status import (
     snapshot_from_json,
 )
 from ..utils.helper.steam_api import fetch_player_summaries
-from ..utils.database.model_bind import SteamBind
+from ..utils.database.model_bind import SteamUserBind
 from ..utils.database.model_poll import SteamPoll
 from ..utils.helper.achievement_task import (
     delete_achievement_task,
@@ -92,7 +92,7 @@ async def _poll_once() -> None:
         return
 
     baselines = await _load_baselines()
-    steamids = await SteamBind.get_all_steamids()
+    steamids = await SteamUserBind.get_all_steamids()
     bound = set(steamids)
     await _prune_baselines(bound, baselines)
     await prune_achievement_tasks(bound)

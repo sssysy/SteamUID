@@ -12,11 +12,12 @@ from gsuid_core.segment import MessageSegment
 from ..steam_config import SteamConfig
 from ..utils.api.auth import generate_session_id
 from ..utils.api.models import QrReady
-from ..utils.helper.bind import add_bind, get_binds
+from ..utils.helper.bind import add_bind
 from ..utils.api.qr_login import SteamQrLogin
 from ..utils.helper.config import api_base
 from ..utils.render.bind_card import render_bind_card_image
 from ..utils.database.model_auth import SteamAuth
+from ..utils.database.model_bind import SteamUserBind
 from ..utils.render.pil.render_qr import render_qr_png
 
 _TAG = "[Steam·扫码登录]"
@@ -95,9 +96,19 @@ async def _complete_login(bot: Bot, ev: Event, ready: QrReady) -> None:
         updated_at=int(time.time()),
     )
 
-    binds = await get_binds(ev, ev.user_id)
-    if not any(bind.steamid64 == steamid64 for bind in binds):
-        await add_bind(ev, ev.user_id, steamid64, SteamConfig.get_config("DefaultNotifyTypes").data)
+    existing = await SteamUserBind.get_bind_by_steamid(ev.bot_id, steamid64)
+    if existing is None or existing.user_id != ev.user_id:
+        replaced = await add_bind(
+            ev,
+            ev.user_id,
+            steamid64,
+            SteamConfig.get_config("DefaultNotifyTypes").data,
+            replace_owner=True,
+        )
+        if replaced is not None:
+            logger.info(f"{_TAG} 账号 {steamid64} 扫码登录覆盖旧归属 {replaced} -> {ev.user_id}")
+    elif ev.group_id:
+        await SteamUserBind.add_group(ev.user_id, ev.bot_id, ev.group_id)
 
     image = await render_bind_card_image(ev, ev.user_id)
     await bot.send(MessageSegment.image(image))

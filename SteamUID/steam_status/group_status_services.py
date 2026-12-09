@@ -10,14 +10,13 @@ from gsuid_core.models import Event
 from ..steam_config import SteamConfig
 from .status_services import PERSONA_TEXT
 from ..utils.api.models import PlayerSummary
-from ..utils.helper.bind import session_ids
 from ..utils.helper.config import region_cc, region_lang, griddb_cover_key
 from ..utils.helper.profile import load_mini_background_name, load_initiator_card_background_name
 from ..utils.helper.ranking import load_group_members
 from ..utils.helper.steam_api import fetch_player_summaries
 from ..utils.helper.game_cover import resolve_cover_name
 from ..utils.helper.game_detail import preferred_game_names
-from ..utils.database.model_bind import SteamBind
+from ..utils.database.model_bind import SteamUserBind
 from ..utils.render.html.account_pill import PillAccount
 from ..utils.render.html.group_status import render_group_status
 from ..utils.render.html.static_assets import get_img_cache_url, resolve_card_bg_url, get_default_avatar_url
@@ -53,9 +52,9 @@ def _presence(player: PlayerSummary) -> tuple[str, str, str] | None:
     return (PERSONA_TEXT[state] if state in PERSONA_TEXT else "在线"), "online", ""
 
 
-def _grouped_binds(binds: Sequence[SteamBind]) -> list[list[SteamBind]]:
+def _grouped_binds(binds: Sequence[SteamUserBind]) -> list[list[SteamUserBind]]:
     """按用户分组绑定，保持绑定表里的首次出现顺序。"""
-    grouped: dict[str, list[SteamBind]] = {}
+    grouped: dict[str, list[SteamUserBind]] = {}
     for bind in binds:
         if bind.user_id in grouped:
             grouped[bind.user_id].append(bind)
@@ -64,7 +63,7 @@ def _grouped_binds(binds: Sequence[SteamBind]) -> list[list[SteamBind]]:
     return list(grouped.values())
 
 
-def _pick_active(binds: Sequence[SteamBind], summaries: Mapping[str, PlayerSummary]) -> _ActiveAccount | None:
+def _pick_active(binds: Sequence[SteamUserBind], summaries: Mapping[str, PlayerSummary]) -> _ActiveAccount | None:
     """取该用户优先展示的活跃账号：主账号活跃时用主账号，否则用首个活跃账号。"""
     fallback: _ActiveAccount | None = None
     for bind in binds:
@@ -89,7 +88,7 @@ def _pick_active(binds: Sequence[SteamBind], summaries: Mapping[str, PlayerSumma
     return fallback
 
 
-def _active_accounts(binds: Sequence[SteamBind], summaries: Mapping[str, PlayerSummary]) -> list[_ActiveAccount]:
+def _active_accounts(binds: Sequence[SteamUserBind], summaries: Mapping[str, PlayerSummary]) -> list[_ActiveAccount]:
     """挑出全部活跃用户，游戏中置顶，其余保持绑定表顺序。"""
     actives: list[_ActiveAccount] = []
     for user_binds in _grouped_binds(binds):
@@ -144,8 +143,8 @@ async def build_group_status_image(ev: Event) -> bytes:
     if not keys:
         raise ValueError("请先配置 Steam API Key")
 
-    bot_id, bot_self_id, group_id = session_ids(ev)
-    binds = await SteamBind.get_binds_by_group(bot_id, bot_self_id, group_id)
+    group_id = ev.group_id
+    binds = await SteamUserBind.get_binds_by_group(ev.bot_id, group_id)
     if not binds:
         raise ValueError(_NO_MEMBER)
 

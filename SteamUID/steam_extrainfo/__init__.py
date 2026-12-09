@@ -11,7 +11,7 @@ from gsuid_core.utils.database.models import Subscribe
 
 from ..utils.helper.price_drop import SUBSCRIBE_TASK
 from ..utils.database.model_auth import SteamAuth
-from ..utils.database.model_bind import SteamBind
+from ..utils.database.model_bind import SteamUserBind
 
 ICON = Path(__file__).resolve().parent.parent.parent / "ICON.png"
 
@@ -24,8 +24,8 @@ def _subscribe_rows(rows: object) -> list[Subscribe]:
 
 
 async def get_bind_num() -> int:
-    """去重 steamid64 数，同一账号在多会话绑定只算一次。"""
-    return len(await SteamBind.get_all_steamids())
+    """去重 steamid64 数，同一账号跨平台绑定只算一次。"""
+    return len(await SteamUserBind.get_all_steamids())
 
 
 async def get_auth_num() -> int:

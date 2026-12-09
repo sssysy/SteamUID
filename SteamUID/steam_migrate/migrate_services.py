@@ -12,7 +12,7 @@ from ..utils.helper.notify import subscribe_task_name
 from ..utils.helper.status import NOTIFY_KINDS
 from ..utils.helper.announce import SUBSCRIBE_TASK as ANNOUNCE_TASK
 from ..utils.helper.price_drop import SUBSCRIBE_TASK as PRICE_TASK
-from ..utils.database.model_bind import SteamBind, LegacyPushRow
+from ..utils.database.model_bind import LegacyPushRow, SteamUserBind
 
 _TAG = "[Steam·订阅迁移]"
 
@@ -109,7 +109,7 @@ async def _rename_task(old_name: str, new_name: str) -> int:
 
 async def migrate_subscribe_state(bot: Bot) -> None:
     """全量迁移：补推送订阅、改写降价 / 公告任务名，并清掉重复的群订阅行。"""
-    scan = await SteamBind.scan_legacy_push_rows()
+    scan = await SteamUserBind.scan_legacy_push_rows()
     if scan is None:
         raise ValueError("读取旧版订阅数据失败，请稍后重试")
 
