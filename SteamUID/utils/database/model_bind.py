@@ -1,15 +1,18 @@
 """Steam 用户全局绑定表与全部处理逻辑。"""
 
-from typing import Literal, TypeVar, Optional, Sequence, NamedTuple
+import asyncio
+from typing import Literal, TypeVar, Optional, Sequence, ParamSpec, NamedTuple
+from functools import wraps
 from dataclasses import dataclass
-from collections.abc import Mapping
+from collections.abc import Mapping, Callable, Awaitable
 
-from sqlmodel import Field, col, select
+from sqlmodel import Field, SQLModel, col, select
 from sqlalchemy import Index, UniqueConstraint, text, delete, update, inspect
 from sqlalchemy.engine import Connection, CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gsuid_core.logger import logger
+from gsuid_core.utils.database import base_models
 from gsuid_core.webconsole.mount_app import PageSchema, GsAdminModel, site
 from gsuid_core.utils.database.base_models import Bind, with_session
 
@@ -17,10 +20,15 @@ from .model_auth import SteamAuth
 from .model_poll import SteamPoll
 
 T_SteamUserBind = TypeVar("T_SteamUserBind", bound="SteamUserBind")
+P = ParamSpec("P")
+R = TypeVar("R")
 
 _TAG = "[Steam·数据迁移]"
 _MIGRATION_TASK = "数据迁移"
 _MIGRATION_KEY = "global_bind_v1"
+_ready = False
+_ready_lock: asyncio.Lock | None = None
+_ready_loop: asyncio.AbstractEventLoop | None = None
 
 # 旧表 steambind 仅用于一次性绑定迁移与 1.0 订阅迁移只读扫描
 _LEGACY_TABLE = "steambind"
@@ -272,6 +280,37 @@ def _merge_legacy_rows(rows: Sequence[_LegacyBindRow]) -> tuple[list[_MergedBind
     return candidates, merged, conflicts
 
 
+def _get_ready_lock() -> asyncio.Lock:
+    """锁绑定当前事件循环，避免多次 asyncio.run 复用旧循环锁。"""
+    global _ready_lock, _ready_loop
+    loop = asyncio.get_running_loop()
+    if _ready_lock is None or _ready_loop is not loop:
+        _ready_lock = asyncio.Lock()
+        _ready_loop = loop
+    return _ready_lock
+
+
+async def _ensure_tables() -> None:
+    """定向建表（幂等），热重载跳过框架 create_all 时也能立刻就绪。"""
+    tables = [
+        SQLModel.metadata.tables["steamuserbind"],
+        SQLModel.metadata.tables["steampoll"],
+    ]
+    async with base_models.engine.begin() as conn:
+        await conn.run_sync(lambda sync_conn: SQLModel.metadata.create_all(sync_conn, tables=tables, checkfirst=True))
+
+
+def _require_ready(func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+    """在开启数据库会话前确保新表已建且旧数据迁移完成。"""
+
+    @wraps(func)
+    async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        await SteamUserBind.ensure_ready()
+        return await func(*args, **kwargs)
+
+    return wrapper
+
+
 class SteamUserBind(Bind, table=True):
     """用户与 steamid64 的全局绑定；同 bot 下 steamid64 唯一，group_id 存活跃群列表。"""
 
@@ -285,6 +324,25 @@ class SteamUserBind(Bind, table=True):
     is_main_id: bool = Field(default=False, title="是否主ID")
 
     @classmethod
+    async def ensure_ready(cls: type[T_SteamUserBind]) -> None:
+        """确保新表已建且旧表已完成一次性迁移；就绪后零开销返回。"""
+        global _ready
+        if _ready:
+            return
+        async with _get_ready_lock():
+            if _ready:
+                return
+            await _ensure_tables()
+            result = await cls._migrate_from_legacy_body(force=False)
+            if not result.skipped and (result.migrated or result.merged or result.conflicts):
+                logger.info(
+                    f"{_TAG} 全局绑定迁移完成：迁入 {result.migrated} 条、"
+                    f"同人合并 {result.merged} 条、异人冲突覆盖 {result.conflicts} 条"
+                )
+            _ready = True
+
+    @classmethod
+    @_require_ready
     @with_session
     async def upsert_bind(
         cls: type[T_SteamUserBind],
@@ -382,6 +440,7 @@ class SteamUserBind(Bind, table=True):
         return replaced_user_id
 
     @classmethod
+    @_require_ready
     @with_session
     async def add_group(
         cls: type[T_SteamUserBind],
@@ -407,6 +466,7 @@ class SteamUserBind(Bind, table=True):
                 session.add(row)
 
     @classmethod
+    @_require_ready
     @with_session
     async def get_binds_by_user(
         cls: type[T_SteamUserBind],
@@ -420,6 +480,7 @@ class SteamUserBind(Bind, table=True):
         return list(result.scalars().all())
 
     @classmethod
+    @_require_ready
     @with_session
     async def get_bind_by_steamid(
         cls: type[T_SteamUserBind],
@@ -431,6 +492,7 @@ class SteamUserBind(Bind, table=True):
         return result.scalars().first()
 
     @classmethod
+    @_require_ready
     @with_session
     async def get_binds_by_group(
         cls: type[T_SteamUserBind],
@@ -449,6 +511,7 @@ class SteamUserBind(Bind, table=True):
         return [row for row in result.scalars().all() if has_group(row.group_id, group_id)]
 
     @classmethod
+    @_require_ready
     @with_session
     async def get_main_bind(
         cls: type[T_SteamUserBind],
@@ -466,6 +529,7 @@ class SteamUserBind(Bind, table=True):
         return result.scalars().first()
 
     @classmethod
+    @_require_ready
     @with_session
     async def set_main_id(
         cls: type[T_SteamUserBind],
@@ -491,6 +555,7 @@ class SteamUserBind(Bind, table=True):
         return True
 
     @classmethod
+    @_require_ready
     @with_session
     async def get_all_steamids(
         cls: type[T_SteamUserBind],
@@ -500,6 +565,7 @@ class SteamUserBind(Bind, table=True):
         return list(result.scalars().all())
 
     @classmethod
+    @_require_ready
     @with_session
     async def delete_bind(
         cls: type[T_SteamUserBind],
@@ -539,14 +605,27 @@ class SteamUserBind(Bind, table=True):
         return deleted
 
     @classmethod
-    @with_session
     async def migrate_from_legacy(
+        cls: type[T_SteamUserBind],
+        *,
+        force: bool = False,
+    ) -> LegacyBindMigrationResult:
+        """从旧 steambind 表去重合并迁入新表；force 为真时忽略完成标记增量补迁。"""
+        global _ready
+        async with _get_ready_lock():
+            await _ensure_tables()
+            result = await cls._migrate_from_legacy_body(force=force)
+            _ready = True
+            return result
+
+    @classmethod
+    @with_session
+    async def _migrate_from_legacy_body(
         cls: type[T_SteamUserBind],
         session: AsyncSession,
         *,
         force: bool = False,
     ) -> LegacyBindMigrationResult:
-        """从旧 steambind 表去重合并迁入新表；force 为真时忽略完成标记增量补迁。"""
         marker = (
             (
                 await session.execute(

@@ -14,20 +14,7 @@ from .helper.config import api_base
 from .database.model_bind import SteamUserBind
 
 _TAG = "[Steam·启动自检]"
-_MIGRATE_TAG = "[Steam·数据迁移]"
 _registered = False
-
-
-async def _migrate_legacy_binds() -> None:
-    """启动前从旧 steambind 去重合并迁入 steamuserbind，避免与业务并发读写。"""
-    result = await SteamUserBind.migrate_from_legacy()
-    if result.skipped:
-        return
-    if result.migrated or result.merged or result.conflicts:
-        logger.info(
-            f"{_MIGRATE_TAG} 全局绑定迁移完成：迁入 {result.migrated} 条、"
-            f"同人合并 {result.merged} 条、异人冲突覆盖 {result.conflicts} 条"
-        )
 
 
 async def _api_key_startup_check() -> None:
@@ -56,12 +43,13 @@ async def _api_connectivity_startup_check() -> None:
 
 
 async def _before_core_start() -> None:
-    """WS 服务与定时任务启动前执行的全部前置初始化。"""
-    await _migrate_legacy_binds()
+    """冷启动 WS 与定时任务接入前完成绑定表就绪与旧数据迁移。"""
+    await SteamUserBind.ensure_ready()
 
 
 async def _after_core_start() -> None:
-    """服务启动后执行的全部自检项。"""
+    """启动与热重载后执行：热重载不跑 on_core_start_before，在此补兜底就绪关卡。"""
+    await SteamUserBind.ensure_ready()
     await _api_key_startup_check()
     await _api_connectivity_startup_check()
 
