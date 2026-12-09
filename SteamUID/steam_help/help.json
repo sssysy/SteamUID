@@ -450,6 +450,15 @@
         "need_ck": false,
         "need_sk": false,
         "need_admin": true
+      },
+      {
+        "name": "强制迁移绑定数据",
+        "desc": "忽略完成标记，从旧绑定表增量补迁全局绑定数据",
+        "eg": "强制迁移绑定数据",
+        "highlight": 6,
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": true
       }
     ]
   }

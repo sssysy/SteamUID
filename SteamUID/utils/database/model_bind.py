@@ -64,12 +64,14 @@ class LegacyPushScan(NamedTuple):
 
 
 class LegacyBindMigrationResult(NamedTuple):
-    """旧 steambind 迁移结果：是否已跳过、迁入条数、同人合并条数、异人冲突条数。"""
+    """旧 steambind 迁移结果：是否跳过、有无旧表、迁入数、同人合并数、异人冲突数、已存在跳过数。"""
 
     skipped: bool
+    has_legacy_table: bool
     migrated: int
     merged: int
     conflicts: int
+    existing: int
 
 
 @dataclass(frozen=True)
@@ -541,8 +543,10 @@ class SteamUserBind(Bind, table=True):
     async def migrate_from_legacy(
         cls: type[T_SteamUserBind],
         session: AsyncSession,
+        *,
+        force: bool = False,
     ) -> LegacyBindMigrationResult:
-        """一次性从旧 steambind 表去重合并迁入新表；完成后写标记防重复迁移。"""
+        """从旧 steambind 表去重合并迁入新表；force 为真时忽略完成标记增量补迁。"""
         marker = (
             (
                 await session.execute(
@@ -555,14 +559,29 @@ class SteamUserBind(Bind, table=True):
             .scalars()
             .first()
         )
-        if marker is not None:
-            return LegacyBindMigrationResult(skipped=True, migrated=0, merged=0, conflicts=0)
+        if not force and marker is not None:
+            return LegacyBindMigrationResult(
+                skipped=True,
+                has_legacy_table=False,
+                migrated=0,
+                merged=0,
+                conflicts=0,
+                existing=0,
+            )
 
         conn = await session.connection()
         existing_columns = frozenset(await conn.run_sync(_legacy_columns))
         if not set(_LEGACY_BIND_COLUMNS) <= existing_columns:
-            session.add(SteamPoll(task_name=_MIGRATION_TASK, key=_MIGRATION_KEY, value="done"))
-            return LegacyBindMigrationResult(skipped=False, migrated=0, merged=0, conflicts=0)
+            if marker is None:
+                session.add(SteamPoll(task_name=_MIGRATION_TASK, key=_MIGRATION_KEY, value="done"))
+            return LegacyBindMigrationResult(
+                skipped=False,
+                has_legacy_table=False,
+                migrated=0,
+                merged=0,
+                conflicts=0,
+                existing=0,
+            )
 
         raw_result = await session.execute(text(f"SELECT * FROM {_LEGACY_TABLE} ORDER BY id ASC"))
         legacy_rows: list[_LegacyBindRow] = []
@@ -580,23 +599,47 @@ class SteamUserBind(Bind, table=True):
             else:
                 by_user[user_key] = [item]
 
-        existing_keys = {
-            (bot_id, sid) for bot_id, sid in (await session.execute(select(col(cls.bot_id), col(cls.steamid64)))).all()
-        }
+        existing_rows = list((await session.execute(select(cls))).scalars().all())
+        existing_keys = {(row.bot_id, row.steamid64) for row in existing_rows}
+        users_with_main = {(row.user_id, row.bot_id) for row in existing_rows if row.is_main_id}
+        existing_by_user: dict[tuple[str, str], list[T_SteamUserBind]] = {}
+        for row in existing_rows:
+            user_key = (row.user_id, row.bot_id)
+            if user_key in existing_by_user:
+                existing_by_user[user_key].append(row)
+            else:
+                existing_by_user[user_key] = [row]
 
         migrated = 0
-        for items in by_user.values():
+        existing_skipped = 0
+        for user_key, items in by_user.items():
             ordered = sorted(items, key=lambda item: item.first_id)
-            user_groups = merge_groups(*(item.groups for item in ordered))
-            main_candidates = [item for item in ordered if item.is_main_id]
-            if main_candidates:
-                main_sid = max(main_candidates, key=lambda item: item.last_id).steamid64
-            else:
-                main_sid = ordered[0].steamid64
+            to_insert = [item for item in ordered if (item.bot_id, item.steamid64) not in existing_keys]
+            existing_skipped += len(ordered) - len(to_insert)
+            if not to_insert:
+                continue
 
-            for item in ordered:
-                if (item.bot_id, item.steamid64) in existing_keys:
-                    continue
+            prior_rows = existing_by_user[user_key] if user_key in existing_by_user else []
+            user_groups = merge_groups(
+                *(row.group_id for row in prior_rows),
+                *(item.groups for item in ordered),
+            )
+            for row in prior_rows:
+                if row.group_id != user_groups:
+                    row.group_id = user_groups
+                    session.add(row)
+
+            main_sid: str | None
+            if user_key in users_with_main:
+                main_sid = None
+            else:
+                main_candidates = [item for item in to_insert if item.is_main_id]
+                if main_candidates:
+                    main_sid = max(main_candidates, key=lambda item: item.last_id).steamid64
+                else:
+                    main_sid = to_insert[0].steamid64
+
+            for item in to_insert:
                 session.add(
                     cls(
                         user_id=item.user_id,
@@ -608,9 +651,19 @@ class SteamUserBind(Bind, table=True):
                 )
                 existing_keys.add((item.bot_id, item.steamid64))
                 migrated += 1
+            if main_sid is not None:
+                users_with_main.add(user_key)
 
-        session.add(SteamPoll(task_name=_MIGRATION_TASK, key=_MIGRATION_KEY, value="done"))
-        return LegacyBindMigrationResult(skipped=False, migrated=migrated, merged=merged, conflicts=conflicts)
+        if marker is None:
+            session.add(SteamPoll(task_name=_MIGRATION_TASK, key=_MIGRATION_KEY, value="done"))
+        return LegacyBindMigrationResult(
+            skipped=False,
+            has_legacy_table=True,
+            migrated=migrated,
+            merged=merged,
+            conflicts=conflicts,
+            existing=existing_skipped,
+        )
 
     @classmethod
     @with_session

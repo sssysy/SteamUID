@@ -15,6 +15,7 @@ from ..utils.helper.price_drop import SUBSCRIBE_TASK as PRICE_TASK
 from ..utils.database.model_bind import LegacyPushRow, SteamUserBind
 
 _TAG = "[Steam·订阅迁移]"
+_BIND_TAG = "[Steam·数据迁移]"
 
 # 遗留列 -> 2.0 通知类型；值必须取自 NOTIFY_KINDS
 _LEGACY_KIND_BY_COLUMN: dict[str, str] = {
@@ -138,4 +139,25 @@ async def migrate_subscribe_state(bot: Bot) -> None:
     lines.append(f"改写降价订阅 {price_renamed} 条")
     lines.append(f"改写公告订阅 {announce_renamed} 条")
     lines.append(f"清理重复群订阅 {cleaned} 条")
+    await bot.send("\n".join(lines))
+
+
+async def migrate_bind_data(bot: Bot) -> None:
+    """强制忽略迁移完成标记，对旧 steambind 表执行一次增量补迁。"""
+    result = await SteamUserBind.migrate_from_legacy(force=True)
+    if not result.has_legacy_table:
+        await bot.send("未检测到旧版绑定数据，无需迁移")
+        return
+
+    logger.info(
+        f"{_BIND_TAG} 强制迁移完成: 新增迁入 {result.migrated} 条, "
+        f"已存在跳过 {result.existing} 条, 同人合并 {result.merged} 条, 异人冲突覆盖 {result.conflicts} 条"
+    )
+    lines = [
+        "绑定数据强制迁移完成：",
+        f"新增迁入 {result.migrated} 条",
+        f"已存在跳过 {result.existing} 条",
+        f"同人多群合并 {result.merged} 条",
+        f"异人冲突覆盖 {result.conflicts} 条",
+    ]
     await bot.send("\n".join(lines))
