@@ -4,6 +4,7 @@ from pathlib import Path
 from datetime import datetime
 
 from gsuid_core.sv import get_plugin_available_prefix
+from gsuid_core.logger import logger
 
 from ..utils.api.public import get_year_in_review_share_images
 from ..utils.downloader import download
@@ -16,6 +17,11 @@ _LANGUAGE = "schinese"
 _SHARE_CDN_PREFIX = f"{SHARED_CDN_BASE_DEFAULT}/social_sharing/"
 # Steam 年度回顾自 2022 年起提供
 _MIN_YEAR = 2022
+_TAG = "[Steam·年度回顾]"
+# Steam EResult：1 成功；8/9/15/42 无公开数据或无效年份；20 服务端暂不可用
+_ERESULT_OK = 1
+_ERESULT_NOT_FOUND: frozenset[int] = frozenset({8, 9, 15, 42})
+_ERESULT_SERVICE_UNAVAILABLE = 20
 
 
 def _usage() -> str:
@@ -42,8 +48,17 @@ def parse_year(text: str) -> int:
 
 async def fetch_year_review_images(steamid64: str, year: int) -> list[Path]:
     """取该账号该年的官方分享图并落 img_cache；未公开或无数据返回空列表。"""
-    payload = await get_year_in_review_share_images(steamid64, year, language=_LANGUAGE, base_url=api_base())
-    images = payload["images"] if "images" in payload else []
+    result = await get_year_in_review_share_images(steamid64, year, language=_LANGUAGE, base_url=api_base())
+    eresult = result["eresult"]
+    if eresult is not None and eresult != _ERESULT_OK:
+        if eresult in _ERESULT_NOT_FOUND:
+            return []
+        logger.warning(f"{_TAG} 获取 {year} 年度回顾分享图失败: EResult={eresult}")
+        if eresult == _ERESULT_SERVICE_UNAVAILABLE:
+            raise ValueError("Steam 年度回顾分享图服务暂不可用，请稍后重试")
+        raise ValueError("获取 Steam 年度回顾失败，请稍后重试")
+
+    images = result["images"]
     urls = [f"{_SHARE_CDN_PREFIX}{image['url_path']}" for image in images if "url_path" in image and image["url_path"]]
     if not urls:
         return []

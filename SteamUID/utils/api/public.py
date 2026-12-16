@@ -25,7 +25,6 @@ from .models import (
     OwnedGamesPayload,
     PlayerBansPayload,
     ServerInfoPayload,
-    YearReviewPayload,
     FriendListResponse,
     MiniprofilePayload,
     OwnedGamesResponse,
@@ -37,6 +36,7 @@ from .models import (
     PartnerEventsResponse,
     ResolveVanityResponse,
     SchemaForGameResponse,
+    YearReviewShareResult,
     AchievementSchemaEntry,
     CurrentPlayersResponse,
     PlayerSummariesResponse,
@@ -477,6 +477,14 @@ async def get_user_wishlist(
     return response["items"] if "items" in response else []
 
 
+def _parse_eresult(resp: httpx.Response) -> int | None:
+    """解析 Steam 响应头中的 X-eresult；缺失或非纯数字返回 None。"""
+    if "x-eresult" not in resp.headers:
+        return None
+    raw = resp.headers["x-eresult"].strip()
+    return int(raw) if raw.isdigit() else None
+
+
 async def get_year_in_review_share_images(
     steamid: str,
     year: int,
@@ -484,9 +492,9 @@ async def get_year_in_review_share_images(
     language: str,
     base_url: str = API_BASE_DEFAULT,
     proxy: str | None = None,
-    timeout: float = 10.0,
-) -> YearReviewPayload:
-    """查询年度回顾分享图原始响应，CDN 直链拼接由调用方处理。"""
+    timeout: float = 30.0,
+) -> YearReviewShareResult:
+    """查询年度回顾分享图原始响应与 X-eresult，CDN 直链拼接由调用方处理。"""
     url = f"{base_url.rstrip('/')}{API_GET_USER_YEAR_IN_REVIEW_SHARE_IMAGE}"
     headers = {
         "Accept": "application/json, text/plain, */*",
@@ -499,7 +507,12 @@ async def get_year_in_review_share_images(
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
     payload: YearReviewResponse = resp.json()
-    return payload["response"]
+    response = payload["response"]
+    images = response["images"] if "images" in response else []
+    return {
+        "eresult": _parse_eresult(resp),
+        "images": images,
+    }
 
 
 async def get_community_profile_xml(

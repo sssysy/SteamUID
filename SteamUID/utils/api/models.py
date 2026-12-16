@@ -720,6 +720,13 @@ class YearReviewResponse(TypedDict):
     response: YearReviewPayload
 
 
+class YearReviewShareResult(TypedDict):
+    """年度回顾分享图响应：保留 X-eresult 以便区分未公开与服务端异常。"""
+
+    eresult: int | None
+    images: list[YearReviewImage]
+
+
 class ServerInfoPayload(TypedDict, total=False):
     servertime: int
     servertimestring: str

@@ -23,6 +23,7 @@ async def steam_year_review(bot: Bot, ev: Event) -> None:
     if steamid64 is None:
         raise ValueError("请先绑定 steam 账号")
 
+    await bot.send(f"正在渲染 {year} 年的 Steam 年度回顾，请稍候......")
     images = await fetch_year_review_images(steamid64, year)
     if not images:
         await bot.send(f"未找到该账号 {year} 年的公开年度回顾")
