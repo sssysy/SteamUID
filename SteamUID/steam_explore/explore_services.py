@@ -17,7 +17,7 @@ from ..steam_config import SteamConfig
 from ..utils.api.store import generate_discovery_queue, clear_discovery_queue_app
 from ..utils.helper.bind import get_binds
 from ..utils.helper.config import hide_id, store_base
-from ..utils.helper.auth_token import renew_access_token
+from ..utils.helper.auth_token import renew_access_token, get_valid_store_account
 from ..utils.database.model_auth import SteamAuth
 from ..utils.database.model_bind import SteamUserBind
 from ..utils.helper.store_session import StoreSession, make_store_session, has_store_credentials
@@ -107,16 +107,20 @@ async def _attempt_queue(account: SteamAuth, *, rounds: int, interval: float) ->
 
 
 async def _explore_account(steamid64: str, *, rounds: int, interval: float) -> QueueOutcome:
-    """执行单个账号的探索队列；凭据失效时刷新一次再重试。"""
+    """执行单个账号的探索队列：临期先主动续期，遇 401/403 再刷新重试一次。"""
     account = await SteamAuth.get_account(steamid64)
     name = _display_name(account, steamid64)
-    if account is None or not has_store_credentials(account):
+    if account is None or (not has_store_credentials(account) and not account.refresh_token):
         return QueueOutcome(steamid64=steamid64, name=name, ok=False, cleared=0, reason=_NOT_LOGGED_IN)
 
-    outcome = await _attempt_queue(account, rounds=rounds, interval=interval)
+    fresh = await get_valid_store_account(steamid64)
+    if fresh is None:
+        return QueueOutcome(steamid64=steamid64, name=name, ok=False, cleared=0, reason=_AUTH_EXPIRED)
+
+    outcome = await _attempt_queue(fresh, rounds=rounds, interval=interval)
     if outcome is not None:
         return outcome
-    if await renew_access_token(steamid64) is None:
+    if await renew_access_token(steamid64, failed_token=fresh.access_token) is None:
         return QueueOutcome(steamid64=steamid64, name=name, ok=False, cleared=0, reason=_AUTH_EXPIRED)
 
     renewed = await SteamAuth.get_account(steamid64)

@@ -5,7 +5,7 @@
     <img src="ICON.png" width="227" height="227" alt="SteamUID">
   </a>
 </p>
-<h1 align="center">SteamUID 2.1.0</h1>
+<h1 align="center">SteamUID 2.2.0</h1>
 <h4 align="center">基于 gsuid_core 的 全功能 Steam 插件</h4>
 
 <p align="center">
@@ -34,8 +34,6 @@
 > [!CAUTION]
 > 登录命令可能会导致收到红信(异地红)，请谨慎登录！
 > 大部分功能使用 `steam绑定` 绑定账号后即可使用~
->
-> 登录后有效期仅 24 小时，网页标识常规刷新令牌失败问题待解决
 
 ## 丨命令列表
 > 对于可传参数的命令没有额外说明默认支持传递: `@他人 / 个人资料url / steamid / 好友码`

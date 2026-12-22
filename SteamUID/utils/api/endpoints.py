@@ -1,6 +1,7 @@
 """Steam 接口路径常量与默认基址，不含任何请求逻辑。"""
 
 API_BASE_DEFAULT = "https://api.steampowered.com"
+LOGIN_BASE_DEFAULT = "https://login.steampowered.com"
 STORE_BASE_DEFAULT = "https://store.steampowered.com"
 COMMUNITY_BASE_DEFAULT = "https://steamcommunity.com"
 COMMUNITY_CDN_BASE_DEFAULT = "https://community.fastly.steamstatic.com"
@@ -11,10 +12,11 @@ STEAMCMD_INFO_URL = "https://api.steamcmd.net/v1/info/{appid}"
 GRIDDB_API_BASE = "https://www.steamgriddb.com/api/v2"
 AUGMENTED_STORE_LOW_URL = "https://api.augmentedsteam.com/prices/v2"
 
-# IAuthenticationService / IWishlistService
+# IAuthenticationService / Web Login / IWishlistService
 AUTH_BEGIN_QR = "/IAuthenticationService/BeginAuthSessionViaQR/v1"
 AUTH_POLL_STATUS = "/IAuthenticationService/PollAuthSessionStatus/v1"
-AUTH_GENERATE_ACCESS_TOKEN = "/IAuthenticationService/GenerateAccessTokenForApp/v1"
+LOGIN_FINALIZE = "/jwt/finalizelogin"
+LOGIN_AJAX_REFRESH = "/jwt/ajaxrefresh"
 WISHLIST_ADD = "/IWishlistService/AddToWishlist/v1"
 WISHLIST_REMOVE = "/IWishlistService/RemoveFromWishlist/v1"
 

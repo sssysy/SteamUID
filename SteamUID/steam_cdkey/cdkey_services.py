@@ -15,7 +15,7 @@ from ..utils.api.models import RegisterCdKeyResponse
 from ..utils.helper.bind import get_main_steamid64
 from ..utils.helper.cdkey import RESULT_REASONS, split_cdkeys, normalize_cdkey
 from ..utils.helper.config import hide_id, store_base
-from ..utils.helper.auth_token import renew_access_token
+from ..utils.helper.auth_token import renew_access_token, get_valid_store_account
 from ..utils.database.model_auth import SteamAuth
 from ..utils.helper.store_session import StoreSession, make_store_session, has_store_credentials
 
@@ -154,14 +154,18 @@ async def _run_keys(account: SteamAuth, cdks: Sequence[str]) -> list[KeyOutcome]
 
 
 async def _activate_account(account: SteamAuth, cdks: Sequence[str]) -> list[KeyOutcome]:
-    """单账号激活：仅首枚就凭据失效时换新重试，避免重跑已提交的码。"""
-    outcomes = await _run_keys(account, cdks)
+    """单账号激活：先按临期主动续期，仅首枚就凭据失效时再换新重试一次。"""
+    fresh = await get_valid_store_account(account.steamid64)
+    if fresh is None:
+        raise ValueError(_AUTH_EXPIRED)
+
+    outcomes = await _run_keys(fresh, cdks)
     if outcomes is not None:
         return outcomes
 
-    if await renew_access_token(account.steamid64) is None:
+    if await renew_access_token(fresh.steamid64, failed_token=fresh.access_token) is None:
         raise ValueError(_AUTH_EXPIRED)
-    renewed = await SteamAuth.get_account(account.steamid64)
+    renewed = await SteamAuth.get_account(fresh.steamid64)
     if renewed is None or not has_store_credentials(renewed):
         raise ValueError(_AUTH_EXPIRED)
 
@@ -195,7 +199,7 @@ async def activate_cdkeys(bot: Bot, ev: Event) -> None:
         raise ValueError(_NO_BIND)
 
     account = await SteamAuth.get_account(steamid64)
-    if account is None or not has_store_credentials(account):
+    if account is None or (not has_store_credentials(account) and not account.refresh_token):
         raise ValueError(_NOT_LOGGED_IN)
 
     cdks = _parse_cdkeys(ev.text)

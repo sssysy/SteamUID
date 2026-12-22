@@ -1,9 +1,10 @@
-"""Steam 扫码登录协议（IAuthenticationService QR 流程）。
+"""Steam 扫码登录协议（IAuthenticationService Web QR 流程）。
 
 只推进 BeginAuthSessionViaQR / PollAuthSessionStatus 两个接口与令牌获取，
 凭据落库 / 会话校验由调用方处理。
 """
 
+import base64
 from types import TracebackType
 
 from gsuid_core.logger import logger
@@ -22,18 +23,45 @@ from .endpoints import (
     AUTH_BEGIN_QR,
     API_BASE_DEFAULT,
     AUTH_POLL_STATUS,
-    COMMUNITY_BASE_DEFAULT,
+    STORE_BASE_DEFAULT,
 )
 
 _TAG = "扫码登录"
 
-# EAuthTokenPlatformType_WebBrowser = 2 + Community：拿网页会话用的令牌
-_PLATFORM_TYPE = "2"
-_WEBSITE_ID = "Community"
+# EAuthTokenPlatformType_WebBrowser = 2 + Store：对齐 Steam 2026 商店网页端
+_PLATFORM_TYPE = 2
+_WEBSITE_ID = "Store"
+
+
+def _pb_varint(value: int) -> bytes:
+    """编码 protobuf varint（无符号或 64 位补码）。"""
+    masked = value & ((1 << 64) - 1)
+    encoded = bytearray()
+    while masked > 0x7F:
+        encoded.append((masked & 0x7F) | 0x80)
+        masked >>= 7
+    encoded.append(masked)
+    return bytes(encoded)
+
+
+def _pb_string(field: int, text: str) -> bytes:
+    raw = text.encode("utf-8")
+    return _pb_varint((field << 3) | 2) + _pb_varint(len(raw)) + raw
+
+
+def _pb_enum(field: int, value: int) -> bytes:
+    return _pb_varint(field << 3) + _pb_varint(value)
+
+
+def _encode_web_qr_request(device_name: str, website_id: str) -> str:
+    """编码 CAuthentication_BeginAuthSessionViaQR_Request（嵌套 device_details）。"""
+    details = _pb_string(1, device_name) + _pb_enum(2, _PLATFORM_TYPE)
+    payload = _pb_varint((3 << 3) | 2) + _pb_varint(len(details)) + details + _pb_string(4, website_id)
+    return base64.b64encode(payload).decode("ascii")
 
 
 class SteamQrLogin:
-    """对接官方 IAuthenticationService 的扫码登录客户端。"""
+    """对接官方 IAuthenticationService 的网页端扫码登录客户端。"""
 
     def __init__(
         self,
@@ -50,8 +78,8 @@ class SteamQrLogin:
             proxy=proxy,
             timeout=timeout,
             headers={
-                "Origin": COMMUNITY_BASE_DEFAULT,
-                "Referer": f"{COMMUNITY_BASE_DEFAULT}/",
+                "Origin": STORE_BASE_DEFAULT,
+                "Referer": f"{STORE_BASE_DEFAULT}/",
                 "Accept": "application/json",
             },
         )
@@ -72,16 +100,14 @@ class SteamQrLogin:
 
     async def begin(self) -> QrChallenge:
         """发起扫码会话，返回二维码内容与轮询参数。"""
+        encoded = _encode_web_qr_request(DEFAULT_USER_AGENT, _WEBSITE_ID)
         resp = await request_ok_response(
             self.client,
             "POST",
             f"{self.api_base_url}{AUTH_BEGIN_QR}",
             tag=_TAG,
-            data={
-                "device_friendly_name": DEFAULT_USER_AGENT,
-                "platform_type": _PLATFORM_TYPE,
-                "website_id": _WEBSITE_ID,
-            },
+            params={"format": "json"},
+            data={"input_protobuf_encoded": encoded},
             timeout=self.timeout,
         )
         payload: BeginQrResponse = resp.json()

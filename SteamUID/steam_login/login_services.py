@@ -10,11 +10,11 @@ from gsuid_core.models import Event, Message
 from gsuid_core.segment import MessageSegment
 
 from ..steam_config import SteamConfig
-from ..utils.api.auth import generate_session_id
+from ..utils.api.auth import finalize_web_login, generate_session_id
 from ..utils.api.models import QrReady
 from ..utils.helper.bind import add_bind
 from ..utils.api.qr_login import SteamQrLogin
-from ..utils.helper.config import api_base
+from ..utils.helper.config import api_base, store_base
 from ..utils.render.bind_card import render_bind_card_image
 from ..utils.database.model_auth import SteamAuth
 from ..utils.database.model_bind import SteamUserBind
@@ -79,18 +79,33 @@ async def _wait_for_confirm(
 
 
 async def _complete_login(bot: Bot, ev: Event, ready: QrReady) -> None:
-    """写凭据，未绑定时自动绑定，最后回发绑定列表卡片。"""
+    """走 finalizelogin 签发商店会话后落库，未绑定时自动绑定，最后回发绑定卡片。"""
     steamid64 = ready["steamid64"]
     session_id = generate_session_id()
+    finalized = await finalize_web_login(
+        ready["refresh_token"],
+        steamid64,
+        session_id,
+        store_base_url=store_base(),
+    )
+    if "access_token" not in finalized or not finalized["access_token"]:
+        raise ValueError("Steam 网页会话签发失败，请重新登录")
+
+    access_token = finalized["access_token"]
+    refresh_token = (
+        finalized["refresh_token"]
+        if "refresh_token" in finalized and finalized["refresh_token"]
+        else ready["refresh_token"]
+    )
     cookies = {
         "sessionid": session_id,
-        "steamLoginSecure": f"{steamid64}||{ready['access_token']}",
+        "steamLoginSecure": f"{steamid64}||{access_token}",
     }
     await SteamAuth.upsert_account(
         steamid64=steamid64,
         account_name=ready["account_name"],
-        access_token=ready["access_token"],
-        refresh_token=ready["refresh_token"],
+        access_token=access_token,
+        refresh_token=refresh_token,
         session_id=session_id,
         cookies_json=json.dumps(cookies),
         updated_at=int(time.time()),

@@ -65,8 +65,30 @@ class AccessTokenPayload(TypedDict, total=False):
     refresh_token: str
 
 
-class AccessTokenResponse(TypedDict):
-    response: AccessTokenPayload
+class FinalizeTransferEntry(TypedDict, total=False):
+    url: str
+    params: dict[str, str]
+
+
+class FinalizeLoginResponse(TypedDict, total=False):
+    steamID: str
+    redir: str
+    transfer_info: list[FinalizeTransferEntry]
+
+
+class AjaxRefreshResponse(TypedDict, total=False):
+    success: bool
+    login_url: str
+    steamID: str
+    nonce: str
+    auth: str
+    redir: str
+    error: int
+
+
+class SetTokenResponse(TypedDict, total=False):
+    result: int
+    rtExpiry: int
 
 
 class PlayerSummary(TypedDict, total=False):
