@@ -49,7 +49,7 @@ def parse_year(text: str) -> int:
 async def fetch_year_review_images(steamid64: str, year: int) -> list[Path]:
     """取该账号该年的官方分享图并落 img_cache；未公开或无数据返回空列表。"""
     result = await get_year_in_review_share_images(steamid64, year, language=_LANGUAGE, base_url=api_base())
-    eresult = result["eresult"]
+    eresult = result.eresult
     if eresult is not None and eresult != _ERESULT_OK:
         if eresult in _ERESULT_NOT_FOUND:
             return []
@@ -58,8 +58,7 @@ async def fetch_year_review_images(steamid64: str, year: int) -> list[Path]:
             raise ValueError("Steam 年度回顾分享图服务暂不可用，请稍后重试")
         raise ValueError("获取 Steam 年度回顾失败，请稍后重试")
 
-    images = result["images"]
-    urls = [f"{_SHARE_CDN_PREFIX}{image['url_path']}" for image in images if "url_path" in image and image["url_path"]]
+    urls = [f"{_SHARE_CDN_PREFIX}{image.url_path}" for image in result.images if image.url_path]
     if not urls:
         return []
 

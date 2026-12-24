@@ -298,7 +298,13 @@ async def _resolve_covers(entries: Sequence[_Entry], options: PushOptions) -> di
     ordered = sorted(wanted)
     results = await asyncio.gather(
         *(
-            resolve_cover(appid, country=options.region_cc, lang=options.region_lang, griddb_key=options.griddb_key)
+            resolve_cover(
+                appid,
+                country=options.region_cc,
+                lang=options.region_lang,
+                griddb_key=options.griddb_key,
+                force_steamcmd=options.force_steamcmd_name,
+            )
             for appid in ordered
         ),
         return_exceptions=True,

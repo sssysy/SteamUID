@@ -32,6 +32,6 @@ async def query_current_players(bot: Bot, ev: Event) -> None:
             raise ValueError(f"未找到 AppID 为 {ref.appid} 的游戏") from error
         raise
 
-    if "player_count" not in payload:
+    if "player_count" not in payload.model_fields_set:
         raise ValueError("未取到该游戏的在线玩家数，可能该游戏暂不支持查询")
-    await bot.send(f"游戏 {name} 当前玩家数为：{payload['player_count']}")
+    await bot.send(f"游戏 {name} 当前玩家数为：{payload.player_count}")

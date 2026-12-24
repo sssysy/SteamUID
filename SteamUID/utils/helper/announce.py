@@ -5,14 +5,12 @@
 
 import time
 import datetime
-from typing import TypedDict
 from dataclasses import dataclass
 
-import msgspec
-
 from .game_cover import resolve_cover_name, download_image_name
-from ..api.models import StoreEvent
 from .game_detail import pics_game_meta, resolve_game_name, preferred_game_name
+from ..api.models.base import SteamModel, dump_json_type, validate_json_type
+from ..api.models.store import StoreEvent
 
 _TAG = "[Steam·公告订阅]"
 _LANG = "schinese"
@@ -66,11 +64,11 @@ EVENT_TYPE_NAMES: dict[int, str] = {
 _UNKNOWN_TYPE = "官方公告"
 
 
-class AnnounceBaseline(TypedDict, total=False):
+class AnnounceBaseline(SteamModel):
     """公告基线：只记最新一条的 gid 与发布时间。"""
 
-    gid: str
-    posttime: int
+    gid: str = ""
+    posttime: int = 0
 
 
 @dataclass(frozen=True)
@@ -87,15 +85,15 @@ class AnnounceItem:
 
 def to_item(appid: str, event: StoreEvent) -> AnnounceItem:
     """整理公告事件；标题优先事件名，缺失时回落正文标题。"""
-    body = event["announcement_body"] if "announcement_body" in event else None
-    headline = body["headline"] if body is not None and "headline" in body else ""
-    raw_body = body["body"] if body is not None and "body" in body else ""
-    posttime = body["posttime"] if body is not None and "posttime" in body else 0
-    event_name = event["event_name"] if "event_name" in event else ""
-    event_type = event["event_type"] if "event_type" in event else 0
+    body = event.announcement_body
+    headline = body.headline if body is not None else ""
+    raw_body = body.body if body is not None else ""
+    posttime = body.posttime if body is not None else 0
+    event_name = event.event_name
+    event_type = event.event_type
     return AnnounceItem(
         appid=appid,
-        gid=event["gid"] if "gid" in event else "",
+        gid=event.gid,
         title=event_name if event_name else headline,
         type_name=EVENT_TYPE_NAMES[event_type] if event_type in EVENT_TYPE_NAMES else _UNKNOWN_TYPE,
         posttime=posttime,
@@ -124,33 +122,31 @@ def baseline_of(item: AnnounceItem) -> AnnounceBaseline:
 
 
 def baseline_to_json(baseline: AnnounceBaseline) -> str:
-    return msgspec.json.encode(baseline).decode()
+    return baseline.model_dump_json()
 
 
 def baseline_from_json(raw: str) -> AnnounceBaseline:
-    """解析基线 JSON；结构非法时抛 msgspec.ValidationError。"""
-    return msgspec.json.decode(raw, type=AnnounceBaseline)
+    """解析基线 JSON；结构非法时抛 ValidationError。"""
+    return AnnounceBaseline.model_validate_json(raw)
 
 
 def is_new_announcement(previous: AnnounceBaseline | None, current: AnnounceBaseline) -> bool:
     """是否需要推送：没有基线说明是首轮，只记基线不推送；gid 变化才算新公告。"""
-    if previous is None:
+    if previous is None or not previous.gid or not current.gid:
         return False
-    if "gid" not in previous or "gid" not in current:
-        return False
-    return current["gid"] != previous["gid"]
+    return current.gid != previous.gid
 
 
 def subscribe_fields(name: str) -> tuple[str, str]:
     """订阅行的附加字段：extra_message 存游戏名，extra_data 存订阅时间戳。"""
-    return name, msgspec.json.encode({"ts": int(time.time())}).decode()
+    return name, dump_json_type(dict[str, int], {"ts": int(time.time())})
 
 
 def subscribe_ts(extra_data: str | None) -> int:
     """取订阅时间戳；没有记录或没有 ts 字段时返回 0。"""
     if not extra_data:
         return 0
-    payload: dict[str, int] = msgspec.json.decode(extra_data, type=dict[str, int])
+    payload = validate_json_type(dict[str, int], extra_data)
     return payload["ts"] if "ts" in payload else 0
 
 
@@ -159,7 +155,7 @@ async def resolve_game_badge(appid: str, *, cc: str, lang: str, griddb_key: str)
     name = await resolve_game_name(appid, cc=cc, lang=lang) or appid
     name = await preferred_game_name(appid, fallback=name, lang=lang)
     meta = await pics_game_meta(appid, lang=lang)
-    icon = await download_image_name(meta["icon_url"]) if "icon_url" in meta else ""
+    icon = await download_image_name(meta.icon_url) if meta.icon_url else ""
     if icon:
         return name, icon
     return name, await resolve_cover_name(appid, country=cc, lang=lang, griddb_key=griddb_key)

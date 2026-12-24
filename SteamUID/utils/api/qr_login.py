@@ -11,19 +11,19 @@ from gsuid_core.logger import logger
 
 from .auth import steamid_from_access_token
 from .client import DEFAULT_USER_AGENT, make_async_client, request_ok_response
-from .models import (
+from .endpoints import (
+    AUTH_BEGIN_QR,
+    API_BASE_DEFAULT,
+    AUTH_POLL_STATUS,
+    STORE_BASE_DEFAULT,
+)
+from .models.auth import (
     QrReady,
     QrWaiting,
     QrChallenge,
     QrPollResult,
     QrPollResponse,
     BeginQrResponse,
-)
-from .endpoints import (
-    AUTH_BEGIN_QR,
-    API_BASE_DEFAULT,
-    AUTH_POLL_STATUS,
-    STORE_BASE_DEFAULT,
 )
 
 _TAG = "扫码登录"
@@ -110,23 +110,17 @@ class SteamQrLogin:
             data={"input_protobuf_encoded": encoded},
             timeout=self.timeout,
         )
-        payload: BeginQrResponse = resp.json()
-        response = payload["response"]
-        if (
-            "client_id" not in response
-            or "challenge_url" not in response
-            or "request_id" not in response
-            or "interval" not in response
-        ):
+        response = BeginQrResponse.model_validate_json(resp.content).response
+        if not response.client_id or not response.challenge_url or not response.request_id or response.interval <= 0:
             raise ValueError("扫码登录会话创建失败，请稍后重试")
 
-        self.client_id = str(response["client_id"])
-        self.request_id = str(response["request_id"])
+        self.client_id = response.client_id
+        self.request_id = response.request_id
         return QrChallenge(
             client_id=self.client_id,
             request_id=self.request_id,
-            challenge_url=response["challenge_url"],
-            interval=float(response["interval"]),
+            challenge_url=response.challenge_url,
+            interval=response.interval,
         )
 
     async def poll(self) -> QrPollResult:
@@ -142,22 +136,20 @@ class SteamQrLogin:
             data={"client_id": self.client_id, "request_id": self.request_id},
             timeout=self.timeout,
         )
-        payload: QrPollResponse = resp.json()
-        response = payload["response"]
+        response = QrPollResponse.model_validate_json(resp.content).response
 
-        if "new_challenge_url" in response:
+        if response.new_challenge_url:
             # 轮换出的新二维码扫不了，原 client_id 照样能收到确认，忽略新链接即可
             logger.debug(f"[Steam·{_TAG}] 服务端轮换了二维码，继续用原会话轮询")
 
-        scanned = bool(response["had_remote_interaction"]) if "had_remote_interaction" in response else False
-        if "refresh_token" not in response or "access_token" not in response:
-            return QrWaiting(done=False, scanned=scanned)
+        scanned = response.had_remote_interaction
+        if not response.refresh_token or not response.access_token:
+            return QrWaiting(scanned=scanned)
 
-        access_token = response["access_token"]
+        access_token = response.access_token
         return QrReady(
-            done=True,
             steamid64=steamid_from_access_token(access_token),
-            account_name=response["account_name"] if "account_name" in response else "",
+            account_name=response.account_name,
             access_token=access_token,
-            refresh_token=response["refresh_token"],
+            refresh_token=response.refresh_token,
         )

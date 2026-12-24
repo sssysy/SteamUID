@@ -11,10 +11,10 @@ from gsuid_core.logger import logger
 from gsuid_core.models import Event
 
 from ..utils.api.store import register_cdkey
-from ..utils.api.models import RegisterCdKeyResponse
 from ..utils.helper.bind import get_main_steamid64
 from ..utils.helper.cdkey import RESULT_REASONS, split_cdkeys, normalize_cdkey
 from ..utils.helper.config import hide_id, store_base
+from ..utils.api.models.store import RegisterCdKeyResponse
 from ..utils.helper.auth_token import renew_access_token, get_valid_store_account
 from ..utils.database.model_auth import SteamAuth
 from ..utils.helper.store_session import StoreSession, make_store_session, has_store_credentials
@@ -89,15 +89,10 @@ def _confirm_message(cdks: Sequence[str], name: str, steamid64: str) -> str:
 
 def _game_name(payload: RegisterCdKeyResponse) -> str:
     """取回执中的入库产品名；回执缺失时回落空串，由调用方展示占位。"""
-    if "purchase_receipt_info" not in payload:
+    receipt = payload.purchase_receipt_info
+    if receipt is None or not receipt.line_items:
         return ""
-    receipt = payload["purchase_receipt_info"]
-    if "line_items" not in receipt or not receipt["line_items"]:
-        return ""
-    item = receipt["line_items"][0]
-    if "line_item_description" not in item:
-        return ""
-    return item["line_item_description"]
+    return receipt.line_items[0].line_item_description
 
 
 def _pending(cdks: Sequence[str], detail: str) -> list[KeyOutcome]:
@@ -108,10 +103,10 @@ def _pending(cdks: Sequence[str], detail: str) -> list[KeyOutcome]:
 async def _activate_one(session: StoreSession, cdk: str) -> KeyOutcome:
     """激活一枚并翻译结果码；HTTP 异常原样抛出，由上层边界判定。"""
     payload = await register_cdkey(session.client, cdk, base_url=store_base())
-    if "purchase_result_details" not in payload:
+    if "purchase_result_details" not in payload.model_fields_set:
         return KeyOutcome(cdk=cdk, ok=False, detail=_PARSE_ERROR)
 
-    code = payload["purchase_result_details"]
+    code = payload.purchase_result_details
     if code == 0:
         return KeyOutcome(cdk=cdk, ok=True, detail=_game_name(payload) or _UNKNOWN_GAME)
     detail = RESULT_REASONS[code] if code in RESULT_REASONS else f"激活失败(代码: {code})"

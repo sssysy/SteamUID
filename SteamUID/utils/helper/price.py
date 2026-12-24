@@ -7,8 +7,8 @@ from collections.abc import Sequence
 from gsuid_core.logger import logger
 
 from .config import store_base
-from ..api.models import PriceOverview, AppDetailsData, AppDetailsEntry
 from ..api.public import get_price_overview
+from ..api.models.store import PriceOverview, AppDetailsData, AppDetailsEntry
 
 _TAG = "[Steam·信息卡片]"
 
@@ -26,9 +26,9 @@ async def _chunk_value(appids: list[str], *, cc: str) -> int:
     total = 0
     for entry in entries.values():
         overview = price_overview(entry)
-        if overview is None or "initial" not in overview:
+        if overview is None:
             continue
-        total += overview["initial"]
+        total += overview.initial
     return total
 
 
@@ -77,21 +77,18 @@ async def fetch_price_overviews(appids: Sequence[str], *, cc: str) -> dict[str, 
 
 
 def entry_data(entry: AppDetailsEntry | None) -> AppDetailsData | None:
-    """成功响应里的 data；Steam 对无价条目会把 data 返回成 [] 或 null，先挡在字典访问前。"""
-    if entry is None or "success" not in entry or not entry["success"] or "data" not in entry:
+    """成功响应里的 data；无价条目的空列表与 null 已由模型归一为 None。"""
+    if entry is None or not entry.success or entry.data is None:
         return None
-    data = entry["data"]
-    if not isinstance(data, dict):
-        return None
-    return data
+    return entry.data
 
 
 def price_overview(entry: AppDetailsEntry | None) -> PriceOverview | None:
     """实时批量价里的 price_overview；该 appid 没有价格数据时回落 None。"""
     data = entry_data(entry)
-    if data is None or "price_overview" not in data:
+    if data is None:
         return None
-    return data["price_overview"]
+    return data.price_overview
 
 
 def price_fields(
@@ -101,16 +98,14 @@ def price_fields(
     currency: str,
 ) -> tuple[PriceKind, str, int]:
     """售价形态：免费 -> 即将推出 -> 折扣或标价 -> 暂无定价。"""
-    if detail is not None and "is_free" in detail and detail["is_free"]:
+    if detail is not None and detail.is_free:
         return "free", "免费", 0
-    if detail is not None and "release_date" in detail:
-        release = detail["release_date"]
-        if "coming_soon" in release and release["coming_soon"]:
-            return "unreleased", "即将推出", 0
+    if detail is not None and detail.release_date is not None and detail.release_date.coming_soon:
+        return "unreleased", "即将推出", 0
     if overview is None:
         return "unreleased", "暂无定价", 0
 
-    percent = overview["discount_percent"] if "discount_percent" in overview else 0
+    percent = overview.discount_percent
     text = format_price(overview, currency)
     if percent > 0:
         return "discount", text, percent
@@ -119,8 +114,6 @@ def price_fields(
 
 def format_price(overview: PriceOverview, currency: str) -> str:
     """价格文案：优先接口下发的本币格式化串，缺失时按货币符号与分值拼。"""
-    formatted = overview["final_formatted"] if "final_formatted" in overview else ""
-    if formatted:
-        return formatted
-    final = overview["final"] if "final" in overview else 0
-    return f"{currency} {final / 100:.2f}"
+    if overview.final_formatted:
+        return overview.final_formatted
+    return f"{currency} {overview.final / 100:.2f}"

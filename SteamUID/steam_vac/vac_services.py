@@ -5,9 +5,9 @@ import datetime
 from collections.abc import Sequence
 
 from ..steam_config import SteamConfig
-from ..utils.api.models import PlayerSummary
 from ..utils.helper.steamid import steamid64_to_friend_code
 from ..utils.helper.steam_api import fetch_player_bans, fetch_player_summaries
+from ..utils.api.models.player import PlayerSummary
 
 # 官方只给了 none / probation 两个示例，其余取值原样展示不做翻译
 _ECONOMY_TEXT: dict[str, str] = {
@@ -18,8 +18,8 @@ _ECONOMY_TEXT: dict[str, str] = {
 
 def _nickname(players: Sequence[PlayerSummary], steamid64: str) -> str:
     """昵称取人物摘要，取不到时回落好友码。"""
-    if players and "personaname" in players[0] and players[0]["personaname"]:
-        return players[0]["personaname"]
+    if players and players[0].personaname:
+        return players[0].personaname
     return steamid64_to_friend_code(steamid64)
 
 
@@ -58,19 +58,13 @@ async def build_ban_text(steamid64: str) -> str:
         raise ValueError("未找到该 Steam 用户")
 
     ban = bans[0]
-    community_banned = ban["CommunityBanned"] if "CommunityBanned" in ban else False
-    vac_banned = ban["VACBanned"] if "VACBanned" in ban else False
-    vac_count = ban["NumberOfVACBans"] if "NumberOfVACBans" in ban else 0
-    game_count = ban["NumberOfGameBans"] if "NumberOfGameBans" in ban else 0
-    days = ban["DaysSinceLastBan"] if "DaysSinceLastBan" in ban else 0
-
     lines = [
         f"[Steam] 玩家 {_nickname(players, steamid64)} 封禁情况：",
-        f"社区封禁状态：{'是' if community_banned else '否'}",
-        _economy_line(ban["EconomyBan"] if "EconomyBan" in ban else ""),
-        f"VAC 封禁状态：{'是' if vac_banned else '否'}",
-        f"VAC 封禁次数：{vac_count} 次",
-        f"被封禁游戏数量：{game_count} 个",
-        _last_ban_line(days, vac_count + game_count),
+        f"社区封禁状态：{'是' if ban.CommunityBanned else '否'}",
+        _economy_line(ban.EconomyBan),
+        f"VAC 封禁状态：{'是' if ban.VACBanned else '否'}",
+        f"VAC 封禁次数：{ban.NumberOfVACBans} 次",
+        f"被封禁游戏数量：{ban.NumberOfGameBans} 个",
+        _last_ban_line(ban.DaysSinceLastBan, ban.NumberOfVACBans + ban.NumberOfGameBans),
     ]
     return "\n".join(line for line in lines if line)

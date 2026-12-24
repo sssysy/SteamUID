@@ -7,13 +7,13 @@ from collections.abc import Sequence
 
 from ..steam_config import SteamConfig
 from ..utils.api.family import get_shared_library_apps, get_family_group_for_user
-from ..utils.api.models import SharedLibraryApp
 from ..utils.helper.bind import is_logged_in
 from ..utils.helper.config import api_base, region_cc, region_lang, griddb_cover_key
 from ..utils.helper.library import LibraryGame, visible_games
 from ..utils.helper.profile import SteamProfile, load_profile_assets, load_card_background_name
 from ..utils.helper.steam_api import fetch_owned_games
 from ..utils.render.html.wall import WallGame, render_game_wall
+from ..utils.api.models.family import SharedLibraryApp
 from ..utils.helper.auth_token import run_with_token
 from ..utils.helper.game_cover import resolve_cover_names
 from ..utils.helper.game_detail import clean_description, load_store_detail, preferred_game_names
@@ -44,17 +44,17 @@ async def _load_profile_library(steamid64: str) -> tuple[SteamProfile, list[Libr
 
     profile = await load_profile_assets(steamid64)
     payload = await fetch_owned_games(steamid64, keys=keys, cooldown=SteamConfig.get_config("KeyPoolCooldown").data)
-    if "games" not in payload:
+    if "games" not in payload.model_fields_set:
         raise ValueError("未能获取该账号的游戏库，可能资料未公开或暂无游戏")
 
     library = [
         LibraryGame(
-            appid=str(game["appid"]),
-            name=game["name"] if "name" in game else "",
-            playtime_minutes=(game["playtime_forever"] if "playtime_forever" in game else 0),
+            appid=str(game.appid),
+            name=game.name,
+            playtime_minutes=game.playtime_forever,
         )
-        for game in payload["games"]
-        if "appid" in game
+        for game in payload.games
+        if game.appid
     ]
     return profile, library
 
@@ -105,21 +105,17 @@ async def build_game_wall(steamid64: str) -> bytes:
 async def _describe_candidate(appid: str) -> _Candidate | None:
     """取候选游戏的商店详情；无有效简介视为不可推荐，返回 None。"""
     entry = await load_store_detail(appid, None)
-    if entry is None or "success" not in entry or not entry["success"]:
-        return None
-    if "data" not in entry:
+    if entry is None or not entry.success or entry.data is None:
         return None
 
-    data = entry["data"]
-    name = data["name"] if "name" in data else ""
-    if not name:
+    data = entry.data
+    if not data.name:
         return None
 
-    short = data["short_description"] if "short_description" in data else ""
-    description = clean_description(short)
+    description = clean_description(data.short_description)
     if len(description) < 2:
         return None
-    return _Candidate(appid=appid, name=name, description=description)
+    return _Candidate(appid=appid, name=data.name, description=description)
 
 
 async def _pick_candidates(appids: Sequence[str]) -> list[_Candidate]:
@@ -188,9 +184,9 @@ _FAMILY_APP_TYPE_GAME = 1
 
 def _is_family_game(app: SharedLibraryApp) -> bool:
     """接口未回传 app_type 时按 proto 默认值 k_EAppTypeGame 处理。"""
-    if "app_type" not in app:
+    if "app_type" not in app.model_fields_set:
         return True
-    return app["app_type"] == _FAMILY_APP_TYPE_GAME
+    return app.app_type == _FAMILY_APP_TYPE_GAME
 
 
 async def _fetch_family_apps(steamid64: str) -> list[SharedLibraryApp]:
@@ -200,12 +196,12 @@ async def _fetch_family_apps(steamid64: str) -> list[SharedLibraryApp]:
 
     async def call(token: str) -> list[SharedLibraryApp]:
         group = await get_family_group_for_user(steamid64, access_token=token, base_url=api_base())
-        family_groupid = group["response"]["family_groupid"] if "family_groupid" in group["response"] else ""
+        family_groupid = group.response.family_groupid
         if not family_groupid or family_groupid == "0":
             raise ValueError("该账号未加入 Steam 家庭")
 
         payload = await get_shared_library_apps(family_groupid, steamid64, access_token=token, base_url=api_base())
-        return payload["response"]["apps"] if "apps" in payload["response"] else []
+        return payload.response.apps
 
     apps = await run_with_token(steamid64, call)
     if apps is None:
@@ -217,12 +213,12 @@ def _family_wall_games(apps: Sequence[SharedLibraryApp]) -> tuple[list[LibraryGa
     """家庭条目 -> 按时长降序并截断的上墙列表，以及超出的数量。"""
     games = [
         LibraryGame(
-            appid=str(app["appid"]),
-            name=app["name"] if "name" in app else "",
-            playtime_minutes=app["rt_playtime"] if "rt_playtime" in app else 0,
+            appid=str(app.appid),
+            name=app.name,
+            playtime_minutes=app.rt_playtime,
         )
         for app in apps
-        if "appid" in app and _is_family_game(app)
+        if app.appid and _is_family_game(app)
     ]
     games.sort(key=lambda game: game.playtime_minutes, reverse=True)
     return games[:_FAMILY_LIMIT], max(0, len(games) - _FAMILY_LIMIT)

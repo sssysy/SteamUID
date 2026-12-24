@@ -2,23 +2,16 @@
 
 from collections.abc import Sequence
 
-import msgspec
-
 from .client import make_async_client, request_ok_response
-from .models import AugmentedGamePrices, AugmentedPricesResponse
 from .endpoints import AUGMENTED_STORE_LOW_URL
+from .models.third_party import (
+    AugmentedGamePrices,
+    AugmentedPricesRequest,
+    AugmentedPricesResponse,
+)
 
 _TAG = "史低查询"
 _STEAM_SHOP_ID = 61
-
-
-class AugmentedPricesRequest(msgspec.Struct):
-    country: str
-    apps: list[int]
-    subs: list[int]
-    bundles: list[int]
-    voucher: bool
-    shops: list[int]
 
 
 async def fetch_store_lows(
@@ -46,7 +39,7 @@ async def fetch_store_lows(
         voucher=True,
         shops=[_STEAM_SHOP_ID],
     )
-    body = msgspec.json.encode(payload)
+    body = payload.model_dump_json().encode("utf-8")
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(
             client,
@@ -58,8 +51,8 @@ async def fetch_store_lows(
             timeout=timeout,
         )
 
-    decoded = msgspec.json.decode(resp.content, type=AugmentedPricesResponse)
-    prices = decoded["prices"] if "prices" in decoded else {}
+    decoded = AugmentedPricesResponse.model_validate_json(resp.content)
+    prices = decoded.prices
     result: dict[str, AugmentedGamePrices] = {}
     for appid in appids:
         key = f"app/{appid}"

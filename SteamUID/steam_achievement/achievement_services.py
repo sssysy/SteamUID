@@ -11,7 +11,6 @@ from gsuid_core.logger import logger
 
 from ..steam_config import SteamConfig
 from ..utils.api.cover import build_app_icon_url, get_official_cover_url
-from ..utils.api.models import PlayerAchievement, AchievementSchemaEntry
 from ..utils.downloader import download
 from ..utils.helper.game import resolve_game_ref
 from ..utils.render.push import dispatch_events
@@ -38,6 +37,7 @@ from ..utils.helper.steam_api import (
     fetch_player_achievements,
     fetch_global_achievement_percentages,
 )
+from ..utils.api.models.player import PlayerAchievement, AchievementSchemaEntry
 from ..utils.helper.game_cover import resolve_cover_name
 from ..utils.helper.game_detail import (
     pics_game_meta,
@@ -100,12 +100,12 @@ async def _load_players(steamids: Sequence[str], *, keys: Sequence[str], cooldow
     players = await fetch_player_summaries(steamids, keys=keys, cooldown=cooldown)
     infos: dict[str, _PlayerInfo] = {}
     for player in players:
-        if "steamid" not in player:
+        if not player.steamid:
             continue
-        infos[player["steamid"]] = _PlayerInfo(
-            nickname=player["personaname"] if "personaname" in player else "",
-            title=player["gameextrainfo"] if "gameextrainfo" in player else "",
-            avatar=player["avatarfull"] if "avatarfull" in player else "",
+        infos[player.steamid] = _PlayerInfo(
+            nickname=player.personaname,
+            title=player.gameextrainfo,
+            avatar=player.avatarfull,
         )
     return infos
 
@@ -127,13 +127,13 @@ async def _load_unlocks(appid: str, *, keys: Sequence[str], cooldown: int) -> di
     )
     unlocks: dict[str, AchievementUnlock] = {}
     for entry in entries:
-        if "name" not in entry:
+        if not entry.name:
             continue
-        unlocks[entry["name"]] = AchievementUnlock(
-            name=entry["displayName"] if "displayName" in entry else entry["name"],
-            description=entry["description"] if "description" in entry else "",
-            icon=entry["icon"] if "icon" in entry else "",
-            global_percent=percentages[entry["name"]] if entry["name"] in percentages else "",
+        unlocks[entry.name] = AchievementUnlock(
+            name=entry.displayName or entry.name,
+            description=entry.description,
+            icon=entry.icon,
+            global_percent=percentages[entry.name] if entry.name in percentages else "",
         )
     return unlocks
 
@@ -142,8 +142,8 @@ def _unlock_times(entries: list[PlayerAchievement]) -> dict[str, int]:
     """apiname 到解锁时间戳的映射，缺项由调用方回落本轮轮询时间。"""
     times: dict[str, int] = {}
     for entry in entries:
-        if "apiname" in entry and "unlocktime" in entry:
-            times[entry["apiname"]] = entry["unlocktime"]
+        if entry.apiname and "unlocktime" in entry.model_fields_set:
+            times[entry.apiname] = entry.unlocktime
     return times
 
 
@@ -183,14 +183,14 @@ async def _poll_once() -> None:
     for pair, baseline in baselines.items():
         steamid64, appid = pair
         payload = await fetch_player_achievements(appid, steamid64, keys=keys, cooldown=cooldown)
-        if "success" in payload and not payload["success"]:
-            reason = payload["error"] if "error" in payload and payload["error"] else "success=false"
+        if payload.success is False:
+            reason = payload.error or "success=false"
             logger.warning(f"{_TAG} 查询 {steamid64}/{appid} 成就失败，已移出轮询: {reason}")
             await delete_achievement_task(steamid64, appid)
             finished.add(pair)
             continue
 
-        entries = payload["achievements"] if "achievements" in payload else []
+        entries = payload.achievements
         unlocked = unlocked_names(entries)
         if pair in pending or baseline is None:
             await _save_baseline(steamid64, appid, unlocked)
@@ -209,7 +209,7 @@ async def _poll_once() -> None:
             unlocks = await _load_unlocks(appid, keys=keys, cooldown=cooldown)
             unlock_cache[appid] = unlocks
         info = infos[steamid64] if steamid64 in infos else _PlayerInfo("", "", "")
-        title = info.title or (payload["gameName"] if "gameName" in payload else "")
+        title = info.title or payload.gameName
         times = _unlock_times(entries)
         for apiname in fresh:
             unlock = unlocks[apiname] if apiname in unlocks else AchievementUnlock(name=apiname)
@@ -254,8 +254,8 @@ class AchievementCardResult:
 async def _game_icon_url(steamid64: str, appid: str, *, keys: Sequence[str], cooldown: int, lang: str) -> str:
     """游戏方形图标直链：PICS 优先，取不到回落库内图标，再回落官方小胶囊图。"""
     meta = await pics_game_meta(appid, lang=lang)
-    if "icon_url" in meta:
-        return meta["icon_url"]
+    if meta.icon_url:
+        return meta.icon_url
 
     try:
         payload = await fetch_owned_games(steamid64, keys=keys, cooldown=cooldown)
@@ -263,12 +263,11 @@ async def _game_icon_url(steamid64: str, appid: str, *, keys: Sequence[str], coo
         logger.warning(f"{_QUERY_TAG} 游戏库查询失败，回落官方图标: {type(error).__name__}")
         return get_official_cover_url(appid, "capsule_sm_120")
 
-    games = payload["games"] if "games" in payload else []
-    for game in games:
-        if "appid" not in game or str(game["appid"]) != appid:
+    for game in payload.games:
+        if not game.appid or str(game.appid) != appid:
             continue
-        if "img_icon_url" in game and game["img_icon_url"]:
-            return build_app_icon_url(appid, game["img_icon_url"])
+        if game.img_icon_url:
+            return build_app_icon_url(appid, game.img_icon_url)
         break
     return get_official_cover_url(appid, "capsule_sm_120")
 
@@ -281,34 +280,32 @@ def _achievement_slots(
     """合并玩家进度与成就定义：已解锁在前按解锁时间倒序，未解锁保持原序。"""
     definitions: dict[str, AchievementSchemaEntry] = {}
     for entry in schema:
-        if "name" in entry:
-            definitions[entry["name"]] = entry
+        if entry.name:
+            definitions[entry.name] = entry
 
     unlocked: list[AchievementSlot] = []
     locked: list[AchievementSlot] = []
     for entry in entries:
-        apiname = entry["apiname"] if "apiname" in entry else ""
+        apiname = entry.apiname
         definition = definitions[apiname] if apiname in definitions else None
-        achieved = entry["achieved"] == 1 if "achieved" in entry else False
+        achieved = entry.achieved == 1
 
         name = apiname
         description = ""
         icon = ""
         if definition is not None:
-            name = definition["displayName"] if "displayName" in definition else apiname
-            description = definition["description"] if "description" in definition else ""
+            name = definition.displayName or apiname
+            description = definition.description
             if achieved:
-                icon = definition["icon"] if "icon" in definition else ""
+                icon = definition.icon
             else:
-                icon = definition["icongray"] if "icongray" in definition else ""
-                if not icon:
-                    icon = definition["icon"] if "icon" in definition else ""
-        if "name" in entry and entry["name"]:
-            name = entry["name"]
-        if "description" in entry and entry["description"]:
-            description = entry["description"]
+                icon = definition.icongray or definition.icon
+        if entry.name:
+            name = entry.name
+        if entry.description:
+            description = entry.description
 
-        unlocktime = entry["unlocktime"] if "unlocktime" in entry else 0
+        unlocktime = entry.unlocktime
         slot = AchievementSlot(
             name=name or apiname,
             description=description,
@@ -356,9 +353,9 @@ async def build_achievement_card(steamid64: str, query: str) -> AchievementCardR
 
     ref = await resolve_game_ref(query, cc=region_cc())
     payload = await fetch_player_achievements(ref.appid, steamid64, keys=keys, cooldown=cooldown)
-    if "success" in payload and not payload["success"]:
+    if payload.success is False:
         raise ValueError("未获取到成就数据，可能该游戏无成就、steam 资料未公开或登录授权已失效")
-    entries = payload["achievements"] if "achievements" in payload else []
+    entries = payload.achievements
     if not entries:
         raise ValueError("该游戏暂无成就数据")
 
@@ -380,7 +377,7 @@ async def build_achievement_card(steamid64: str, query: str) -> AchievementCardR
     )
 
     # 游戏名优先取商店详情，其次玩家成就接口返回的游戏名，仍只是 appid 时补搜
-    game_name = payload["gameName"] if "gameName" in payload and payload["gameName"] else ref.name
+    game_name = payload.gameName or ref.name
     store_name = store_detail_name(detail)
     if store_name:
         game_name = store_name

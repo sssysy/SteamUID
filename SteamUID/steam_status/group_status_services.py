@@ -9,11 +9,11 @@ from gsuid_core.models import Event
 
 from ..steam_config import SteamConfig
 from .status_services import PERSONA_TEXT
-from ..utils.api.models import PlayerSummary
 from ..utils.helper.config import region_cc, region_lang, griddb_cover_key
 from ..utils.helper.profile import load_mini_background_name, load_initiator_card_background_name
 from ..utils.helper.ranking import load_group_members
 from ..utils.helper.steam_api import fetch_player_summaries
+from ..utils.api.models.player import PlayerSummary
 from ..utils.helper.game_cover import resolve_cover_name
 from ..utils.helper.game_detail import preferred_game_names
 from ..utils.database.model_bind import SteamUserBind
@@ -41,12 +41,11 @@ class _ActiveAccount:
 
 def _presence(player: PlayerSummary) -> tuple[str, str, str] | None:
     """返回 (状态文案, 色调)；离线返回 None，personastate 取值未知时按在线处理。"""
-    game_id = player["gameid"] if "gameid" in player else ""
-    if game_id:
-        title = player["gameextrainfo"] if "gameextrainfo" in player else ""
-        return (f"游戏中：{title}" if title else "游戏中"), "ingame", game_id
+    if player.gameid:
+        title = player.gameextrainfo
+        return (f"游戏中：{title}" if title else "游戏中"), "ingame", player.gameid
 
-    state = player["personastate"] if "personastate" in player else 0
+    state = player.personastate
     if state == 0:
         return None
     return (PERSONA_TEXT[state] if state in PERSONA_TEXT else "在线"), "online", ""
@@ -150,7 +149,7 @@ async def build_group_status_image(ev: Event) -> bytes:
 
     steamids = list(dict.fromkeys(bind.steamid64 for bind in binds))
     players = await fetch_player_summaries(steamids, keys=keys, cooldown=SteamConfig.get_config("KeyPoolCooldown").data)
-    summaries = {player["steamid"]: player for player in players if "steamid" in player}
+    summaries = {player.steamid: player for player in players if player.steamid}
 
     actives = _active_accounts(binds, summaries)
     if not actives:

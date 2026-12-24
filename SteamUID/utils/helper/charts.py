@@ -13,7 +13,7 @@ from ..api.charts import (
     get_weekly_top_sellers,
     get_games_by_concurrent_players,
 )
-from ..api.models import (
+from ..api.models.charts import (
     MostPlayedPayload,
     WeeklyTopSellersPayload,
     ConcurrentPlayersPayload,

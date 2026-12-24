@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from collections.abc import Sequence
 
 import httpx
-import msgspec
 
 from gsuid_core.logger import logger
 from gsuid_core.segment import MessageSegment
@@ -129,7 +128,7 @@ async def _save_history_cache(appid: str, cc: str, cache: HistoryLowCache) -> No
         HISTORY_LOW_CACHE_TYPE,
         history_low_key(appid, cc),
         history_low_to_json(cache),
-        cache["checked_at"],
+        cache.checked_at,
     )
 
 
@@ -151,7 +150,7 @@ async def _refresh_history_caches(
 
     try:
         games = await fetch_store_lows(missing, cc=cc)
-    except (httpx.HTTPError, msgspec.ValidationError, ValueError) as error:
+    except (httpx.HTTPError, ValueError) as error:
         logger.warning(f"{_TAG} 史低接口失败，{len(missing)} 个游戏将在 24 小时后重试: {type(error).__name__}")
         for appid in missing:
             cache = missing_history_low(now)
@@ -165,7 +164,7 @@ async def _refresh_history_caches(
         cache = history_low_from_game(game, now)
         caches[appid] = cache
         await _save_history_cache(appid, cc, cache)
-        if cache["status"] == "ok":
+        if cache.status == "ok":
             initialized.add(appid)
     return initialized
 
@@ -175,9 +174,8 @@ async def _drop_card(drop: _Drop) -> PriceDropCard:
     cc = region_cc()
     detail = await load_store_detail(drop.appid, cc)
     desc = ""
-    if detail is not None and "success" in detail and detail["success"] and "data" in detail:
-        data = detail["data"]
-        desc = clean_description(data["short_description"] if "short_description" in data else "")
+    if detail is not None and detail.success and detail.data is not None:
+        desc = clean_description(detail.data.short_description)
     name = store_detail_name(detail) or await pics_game_name(drop.appid, lang=region_lang()) or drop.appid
     name = await preferred_game_name(drop.appid, fallback=name, lang=region_lang())
 
@@ -188,10 +186,8 @@ async def _drop_card(drop: _Drop) -> PriceDropCard:
         griddb_key=griddb_cover_key(),
     )
     # 原价优先取本轮 initial_formatted，缺失时回落上一轮现价
-    original = drop.previous["final_formatted"] if "final_formatted" in drop.previous else ""
-    if "initial_formatted" in drop.current and drop.current["initial_formatted"]:
-        original = drop.current["initial_formatted"]
-    percent = drop.current["discount_percent"] if "discount_percent" in drop.current else 0
+    original = drop.current.initial_formatted or drop.previous.final_formatted
+    percent = drop.current.discount_percent
     return PriceDropCard(
         name=name,
         desc=desc if desc else _NO_DESC,
@@ -206,7 +202,7 @@ async def _push_drop(drop: _Drop, subs: Sequence[Subscribe]) -> None:
     """向指定模式订阅者推送价格卡；单个会话失败只记日志、不打断其余。"""
     card = await _drop_card(drop)
     image = await render_price_drop_card(card)
-    percent = drop.current["discount_percent"] if "discount_percent" in drop.current else 0
+    percent = drop.current.discount_percent
     if percent > 0:
         change_text = f"现在打 {discount_label(percent)}，现价 {price_text(drop.current)}"
     else:
@@ -272,27 +268,27 @@ async def _poll_once() -> None:
             drops.append(_Drop(appid=appid, previous=previous, current=current))
 
         cache = caches[appid] if appid in caches else None
-        if cache is not None and cache["status"] == "ok" and cache["lowest"] is not None:
-            final = current["final"] if "final" in current else None
+        if cache is not None and cache.status == "ok" and cache.lowest is not None:
+            final = current.final
             if final is not None:
-                lowest = cache["lowest"]
+                lowest = cache.lowest
                 if final < lowest:
-                    cache["lowest"] = final
-                    if "currency" in current:
-                        cache["currency"] = current["currency"]
-                    cache["timestamp"] = now_iso
+                    cache.lowest = final
+                    if current.currency:
+                        cache.currency = current.currency
+                    cache.timestamp = now_iso
                     if appid not in initialized and appid not in pending and history_subs:
                         history_hits.append(_Drop(appid=appid, previous=previous or current, current=current))
-                    cache["at_low_notified"] = True
+                    cache.at_low_notified = True
                     changed_caches[appid] = cache
                 elif final > lowest:
-                    if cache["at_low_notified"]:
-                        cache["at_low_notified"] = False
+                    if cache.at_low_notified:
+                        cache.at_low_notified = False
                         changed_caches[appid] = cache
-                elif not cache["at_low_notified"]:
+                elif not cache.at_low_notified:
                     if appid not in initialized and appid not in pending and history_subs:
                         history_hits.append(_Drop(appid=appid, previous=previous or current, current=current))
-                    cache["at_low_notified"] = True
+                    cache.at_low_notified = True
                     changed_caches[appid] = cache
 
         if previous is None or previous != current:

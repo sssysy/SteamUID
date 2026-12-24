@@ -111,9 +111,9 @@ async def _poll_once() -> None:
     events: list[UserStatusEvent] = []
     current: dict[str, StatusSnapshot] = {}
     for player in players:
-        if "steamid" not in player:
+        if not player.steamid:
             continue
-        steamid64 = player["steamid"]
+        steamid64 = player.steamid
         snapshot = to_snapshot(player)
         previous = baselines[steamid64] if steamid64 in baselines else None
         events.extend(diff_status(steamid64, previous, snapshot, now))
@@ -128,18 +128,16 @@ async def _poll_once() -> None:
     startup_games: list[tuple[str, str]] = []
     for steamid64 in silent_steamids:
         snapshot = current[steamid64]
-        gameid = snapshot["gameid"] if "gameid" in snapshot else ""
-        if gameid and steamid64 in baselines:
-            startup_games.append((steamid64, gameid))
+        if snapshot.gameid and steamid64 in baselines:
+            startup_games.append((steamid64, snapshot.gameid))
     pending.difference_update(current)
 
     seeds: list[tuple[str, str]] = []
     for steamid64, snapshot in current.items():
         if steamid64 in baselines:
             continue
-        gameid = snapshot["gameid"] if "gameid" in snapshot else ""
-        if gameid:
-            seeds.append((steamid64, gameid))
+        if snapshot.gameid:
+            seeds.append((steamid64, snapshot.gameid))
 
     for steamid64, appid in startup_games:
         await ensure_achievement_task(steamid64, appid)

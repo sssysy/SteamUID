@@ -11,10 +11,10 @@ from gsuid_core.segment import MessageSegment
 
 from ..steam_config import SteamConfig
 from ..utils.api.auth import finalize_web_login, generate_session_id
-from ..utils.api.models import QrReady
 from ..utils.helper.bind import add_bind
 from ..utils.api.qr_login import SteamQrLogin
 from ..utils.helper.config import api_base, store_base
+from ..utils.api.models.auth import QrReady
 from ..utils.render.bind_card import render_bind_card_image
 from ..utils.database.model_auth import SteamAuth
 from ..utils.database.model_bind import SteamUserBind
@@ -71,39 +71,35 @@ async def _wait_for_confirm(
             return None
         await asyncio.sleep(min(interval, remaining))
         status = await session.poll()
-        if status["done"]:
+        if isinstance(status, QrReady):
             return status
-        if status["scanned"] and not scanned_notified:
+        if status.scanned and not scanned_notified:
             scanned_notified = True
             await _notify(bot, ev, "扫码成功，请在手机上点击确认登录按钮")
 
 
 async def _complete_login(bot: Bot, ev: Event, ready: QrReady) -> None:
     """走 finalizelogin 签发商店会话后落库，未绑定时自动绑定，最后回发绑定卡片。"""
-    steamid64 = ready["steamid64"]
+    steamid64 = ready.steamid64
     session_id = generate_session_id()
     finalized = await finalize_web_login(
-        ready["refresh_token"],
+        ready.refresh_token,
         steamid64,
         session_id,
         store_base_url=store_base(),
     )
-    if "access_token" not in finalized or not finalized["access_token"]:
+    if not finalized.access_token:
         raise ValueError("Steam 网页会话签发失败，请重新登录")
 
-    access_token = finalized["access_token"]
-    refresh_token = (
-        finalized["refresh_token"]
-        if "refresh_token" in finalized and finalized["refresh_token"]
-        else ready["refresh_token"]
-    )
+    access_token = finalized.access_token
+    refresh_token = finalized.refresh_token or ready.refresh_token
     cookies = {
         "sessionid": session_id,
         "steamLoginSecure": f"{steamid64}||{access_token}",
     }
     await SteamAuth.upsert_account(
         steamid64=steamid64,
-        account_name=ready["account_name"],
+        account_name=ready.account_name,
         access_token=access_token,
         refresh_token=refresh_token,
         session_id=session_id,
@@ -139,7 +135,7 @@ async def start_qr_login(bot: Bot, ev: Event) -> None:
 
     async with SteamQrLogin(api_base_url=api_base()) as session:
         challenge = await session.begin()
-        image = await render_qr_png(challenge["challenge_url"])
+        image = await render_qr_png(challenge.challenge_url)
         await bot.send(MessageSegment.image(image))
         await bot.send(
             [
@@ -147,7 +143,7 @@ async def start_qr_login(bot: Bot, ev: Event) -> None:
                 MessageSegment.text(f"\n{_login_hint(ev.user_id)}"),
             ]
         )
-        ready = await _wait_for_confirm(bot, ev, session, challenge["interval"])
+        ready = await _wait_for_confirm(bot, ev, session, challenge.interval)
 
     if ready is None:
         await _notify(bot, ev, "登录超时，请重新登录。")

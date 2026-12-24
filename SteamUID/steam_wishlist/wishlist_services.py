@@ -11,10 +11,6 @@ from gsuid_core.logger import logger
 from gsuid_core.models import Event
 
 from ..steam_config import SteamConfig
-from ..utils.api.models import (
-    WishlistItem,
-    AppDetailsEntry,
-)
 from ..utils.api.public import get_price_overview
 from ..utils.helper.bind import is_logged_in, get_main_steamid64
 from ..utils.helper.game import GameRef, match_tip_text, resolve_game_ref
@@ -31,6 +27,7 @@ from ..utils.helper.price import (
 from ..utils.helper.config import region, api_base, region_cc, store_base, region_lang, griddb_cover_key
 from ..utils.helper.command import resolve_viewer
 from ..utils.helper.profile import SteamProfile, load_profile_assets, load_card_background_name
+from ..utils.api.models.store import AppDetailsEntry
 from ..utils.helper.steam_api import fetch_wishlist
 from ..utils.helper.auth_token import run_with_token
 from ..utils.helper.game_cover import resolve_cover_names
@@ -40,6 +37,7 @@ from ..utils.helper.game_detail import (
     preferred_game_name,
     preferred_game_names,
 )
+from ..utils.api.models.wishlist import WishlistItem
 from ..utils.render.html.wishlist import (
     WishlistCard,
     WishlistEntry,
@@ -74,7 +72,7 @@ def parse_limit(words: Sequence[str]) -> int:
 
 def _date_added_of(item: WishlistItem) -> int:
     """排序键：愿望单添加时间戳，缺失视为最旧。"""
-    return item["date_added"] if "date_added" in item else 0
+    return item.date_added
 
 
 def _build_entry(
@@ -169,7 +167,7 @@ async def build_wishlist_card(ev: Event, *, allow_at: bool) -> bytes:
     ordered = sorted(items, key=_date_added_of, reverse=True)
     shown = ordered[:limit]
     hidden = len(ordered) - len(shown)
-    appids = [str(item["appid"]) for item in shown]
+    appids = [str(item.appid) for item in shown]
 
     cc = region_cc()
     griddb_key = griddb_cover_key()
@@ -240,7 +238,7 @@ async def _load_own_items(steamid64: str) -> list[WishlistItem]:
 
 def _in_wishlist(items: Sequence[WishlistItem], appid: str) -> bool:
     """愿望单里是否已有该 appid。"""
-    return any(str(item["appid"]) == appid for item in items)
+    return any(str(item.appid) == appid for item in items)
 
 
 async def add_wishlist_game(bot: Bot, ev: Event) -> None:

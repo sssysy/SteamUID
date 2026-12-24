@@ -3,51 +3,12 @@
 每个函数只发一次请求并返回原始响应结构，缓存、批量分批与降级重试由调用方编排。
 """
 
-import json
 from collections.abc import Sequence
 
 import httpx
-import msgspec
+from pydantic import ValidationError
 
 from .client import STEAM_STORE_COOKIES, request_response, make_async_client, request_ok_response
-from .models import (
-    PlayerBan,
-    StoreEvent,
-    FriendEntry,
-    StoreItemID,
-    WishlistItem,
-    PlayerSummary,
-    AppDetailsEntry,
-    StoreBrowseItem,
-    StoreItemsQuery,
-    StoreSearchItem,
-    WishlistResponse,
-    OwnedGamesPayload,
-    PlayerBansPayload,
-    ServerInfoPayload,
-    FriendListResponse,
-    MiniprofilePayload,
-    OwnedGamesResponse,
-    PlayerStatsPayload,
-    StoreItemsResponse,
-    YearReviewResponse,
-    StoreSearchResponse,
-    CurrentPlayersPayload,
-    PartnerEventsResponse,
-    ResolveVanityResponse,
-    SchemaForGameResponse,
-    YearReviewShareResult,
-    AchievementSchemaEntry,
-    CurrentPlayersResponse,
-    PlayerSummariesResponse,
-    PlayerAchievementsResponse,
-    RecentlyPlayedGamesPayload,
-    GlobalAchievementPercentage,
-    ProfileItemsEquippedPayload,
-    RecentlyPlayedGamesResponse,
-    ProfileItemsEquippedResponse,
-    AchievementPercentagesResponse,
-)
 from .endpoints import (
     STORE_SEARCH,
     API_BASE_DEFAULT,
@@ -73,6 +34,48 @@ from .endpoints import (
     API_GET_GLOBAL_ACHIEVEMENT_PERCENTAGES,
     API_GET_USER_YEAR_IN_REVIEW_SHARE_IMAGE,
 )
+from .models.base import validate_json_type
+from .models.store import (
+    StoreEvent,
+    StoreItemID,
+    AppDetailsEntry,
+    StoreBrowseItem,
+    StoreItemsQuery,
+    StoreSearchItem,
+    StoreBrowseContext,
+    StoreItemsResponse,
+    StoreSearchResponse,
+    StoreItemDataRequest,
+    PartnerEventsResponse,
+)
+from .models.player import (
+    PlayerBan,
+    FriendEntry,
+    PlayerSummary,
+    OwnedGamesPayload,
+    PlayerBansPayload,
+    ServerInfoPayload,
+    FriendListResponse,
+    MiniprofilePayload,
+    OwnedGamesResponse,
+    PlayerStatsPayload,
+    YearReviewResponse,
+    CurrentPlayersPayload,
+    ResolveVanityResponse,
+    SchemaForGameResponse,
+    YearReviewShareResult,
+    AchievementSchemaEntry,
+    CurrentPlayersResponse,
+    PlayerSummariesResponse,
+    PlayerAchievementsResponse,
+    RecentlyPlayedGamesPayload,
+    GlobalAchievementPercentage,
+    ProfileItemsEquippedPayload,
+    RecentlyPlayedGamesResponse,
+    ProfileItemsEquippedResponse,
+    AchievementPercentagesResponse,
+)
+from .models.wishlist import WishlistItem, WishlistResponse
 
 _TAG = "数据查询"
 _STEAMID64_BASE = 76561197960265728
@@ -96,9 +99,7 @@ async def get_player_summaries(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: PlayerSummariesResponse = resp.json()
-    response = payload["response"]
-    return response["players"] if "players" in response else []
+    return PlayerSummariesResponse.model_validate_json(resp.content).response.players
 
 
 async def get_player_bans(
@@ -116,8 +117,7 @@ async def get_player_bans(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: PlayerBansPayload = resp.json()
-    return payload["players"] if "players" in payload else []
+    return PlayerBansPayload.model_validate_json(resp.content).players
 
 
 async def get_friend_list(
@@ -135,11 +135,10 @@ async def get_friend_list(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: FriendListResponse = resp.json()
-    if "friendslist" not in payload:
+    payload = FriendListResponse.model_validate_json(resp.content)
+    if payload.friendslist is None:
         return []
-    friendslist = payload["friendslist"]
-    return friendslist["friends"] if "friends" in friendslist else []
+    return payload.friendslist.friends
 
 
 async def get_game_details(
@@ -160,10 +159,7 @@ async def get_game_details(
     async with make_async_client(proxy=proxy, timeout=timeout, cookies=STEAM_STORE_COOKIES) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    body = resp.json()
-    if not isinstance(body, dict):
-        raise ValueError("游戏详情接口响应格式异常")
-    entries: dict[str, AppDetailsEntry] = body
+    entries = validate_json_type(dict[str, AppDetailsEntry], resp.content)
     if appid not in entries:
         raise ValueError(f"接口未返回 appid={appid} 的数据")
     return entries[appid]
@@ -191,11 +187,7 @@ async def get_price_overview(
     async with make_async_client(proxy=proxy, timeout=timeout, cookies=STEAM_STORE_COOKIES) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    body = resp.json()
-    if not isinstance(body, dict):
-        raise ValueError("游戏价格接口响应格式异常")
-    entries: dict[str, AppDetailsEntry] = body
-    return entries
+    return validate_json_type(dict[str, AppDetailsEntry], resp.content)
 
 
 async def get_owned_games(
@@ -219,8 +211,7 @@ async def get_owned_games(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: OwnedGamesResponse = resp.json()
-    return payload["response"]
+    return OwnedGamesResponse.model_validate_json(resp.content).response
 
 
 async def get_recently_played_games(
@@ -241,13 +232,11 @@ async def get_recently_played_games(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: RecentlyPlayedGamesResponse = resp.json()
-    return payload["response"]
+    return RecentlyPlayedGamesResponse.model_validate_json(resp.content).response
 
 
 def _decode_player_achievements(resp: httpx.Response) -> PlayerStatsPayload:
-    payload: PlayerAchievementsResponse = msgspec.json.decode(resp.content, type=PlayerAchievementsResponse)
-    return payload["playerstats"]
+    return PlayerAchievementsResponse.model_validate_json(resp.content).playerstats
 
 
 def _player_achievement_failure(resp: httpx.Response) -> PlayerStatsPayload | None:
@@ -258,9 +247,9 @@ def _player_achievement_failure(resp: httpx.Response) -> PlayerStatsPayload | No
         return None
     try:
         playerstats = _decode_player_achievements(resp)
-    except (msgspec.DecodeError, msgspec.ValidationError):
+    except ValidationError:
         return None
-    if "success" in playerstats and not playerstats["success"]:
+    if playerstats.success is False:
         return playerstats
     return None
 
@@ -306,10 +295,7 @@ async def get_achievement_schema(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: SchemaForGameResponse = resp.json()
-    game = payload["game"]
-    stats = game["availableGameStats"] if "availableGameStats" in game else {}
-    return stats["achievements"] if "achievements" in stats else []
+    return SchemaForGameResponse.model_validate_json(resp.content).game.availableGameStats.achievements
 
 
 async def get_global_achievement_percentages(
@@ -326,9 +312,7 @@ async def get_global_achievement_percentages(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: AchievementPercentagesResponse = resp.json()
-    data = payload["achievementpercentages"] if "achievementpercentages" in payload else {}
-    return data["achievements"] if "achievements" in data else []
+    return AchievementPercentagesResponse.model_validate_json(resp.content).achievementpercentages.achievements
 
 
 async def get_profile_items_equipped(
@@ -347,8 +331,7 @@ async def get_profile_items_equipped(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: ProfileItemsEquippedResponse = resp.json()
-    return payload["response"]
+    return ProfileItemsEquippedResponse.model_validate_json(resp.content).response
 
 
 async def get_miniprofile(
@@ -369,8 +352,7 @@ async def get_miniprofile(
     async with make_async_client(proxy=proxy, timeout=timeout, headers={"Accept": "application/json"}) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params={"l": lang}, timeout=timeout)
 
-    payload: MiniprofilePayload = resp.json()
-    return payload
+    return MiniprofilePayload.model_validate_json(resp.content)
 
 
 async def search_store(
@@ -393,8 +375,7 @@ async def search_store(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: StoreSearchResponse = resp.json()
-    return payload["items"] if "items" in payload else []
+    return StoreSearchResponse.model_validate_json(resp.content).items
 
 
 async def get_store_items(
@@ -411,13 +392,13 @@ async def get_store_items(
     if not appids:
         return []
 
-    ids: list[StoreItemID] = [{"appid": int(appid)} for appid in appids]
-    query: StoreItemsQuery = {
-        "ids": ids,
-        "context": {"language": lang, "country_code": cc},
-        "data_request": {"include_basic_info": True},
-    }
-    params = {"input_json": json.dumps(query, ensure_ascii=False)}
+    ids = [StoreItemID(appid=int(appid)) for appid in appids]
+    query = StoreItemsQuery(
+        ids=ids,
+        context=StoreBrowseContext(language=lang, country_code=cc),
+        data_request=StoreItemDataRequest(include_basic_info=True),
+    )
+    params = {"input_json": query.model_dump_json(exclude_none=True)}
     if key is not None:
         params["key"] = key
 
@@ -425,9 +406,7 @@ async def get_store_items(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: StoreItemsResponse = resp.json()
-    response = payload["response"] if "response" in payload else {}
-    return response["store_items"] if "store_items" in response else []
+    return StoreItemsResponse.model_validate_json(resp.content).response.store_items
 
 
 async def get_game_announcements(
@@ -453,8 +432,7 @@ async def get_game_announcements(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: PartnerEventsResponse = resp.json()
-    return payload["events"] if "events" in payload else []
+    return PartnerEventsResponse.model_validate_json(resp.content).events
 
 
 async def get_user_wishlist(
@@ -472,9 +450,7 @@ async def get_user_wishlist(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: WishlistResponse = resp.json()
-    response = payload["response"]
-    return response["items"] if "items" in response else []
+    return WishlistResponse.model_validate_json(resp.content).response.items
 
 
 def _parse_eresult(resp: httpx.Response) -> int | None:
@@ -506,13 +482,11 @@ async def get_year_in_review_share_images(
     async with make_async_client(proxy=proxy, timeout=timeout, headers=headers, follow_redirects=True) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: YearReviewResponse = resp.json()
-    response = payload["response"]
-    images = response["images"] if "images" in response else []
-    return {
-        "eresult": _parse_eresult(resp),
-        "images": images,
-    }
+    payload = YearReviewResponse.model_validate_json(resp.content)
+    return YearReviewShareResult(
+        eresult=_parse_eresult(resp),
+        images=payload.response.images,
+    )
 
 
 async def get_community_profile_xml(
@@ -544,8 +518,7 @@ async def get_number_of_current_players(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params={"appid": appid}, timeout=timeout)
 
-    payload: CurrentPlayersResponse = resp.json()
-    return payload["response"]
+    return CurrentPlayersResponse.model_validate_json(resp.content).response
 
 
 async def get_server_info(
@@ -560,8 +533,7 @@ async def get_server_info(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, timeout=timeout)
 
-    payload: ServerInfoPayload = resp.json()
-    return payload
+    return ServerInfoPayload.model_validate_json(resp.content)
 
 
 async def resolve_vanity_url(
@@ -579,10 +551,7 @@ async def resolve_vanity_url(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: ResolveVanityResponse = resp.json()
-    response = payload["response"]
-    if "success" not in response or response["success"] != 1:
+    response = ResolveVanityResponse.model_validate_json(resp.content).response
+    if response.success != 1:
         return None
-    if "steamid" not in response:
-        return None
-    return response["steamid"] or None
+    return response.steamid or None

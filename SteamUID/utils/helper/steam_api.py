@@ -5,20 +5,8 @@ import time
 from functools import partial
 from collections.abc import Sequence
 
-import msgspec
-
 from .config import api_base
 from ..key_pool import request_with_api_key
-from ..api.models import (
-    PlayerBan,
-    FriendEntry,
-    WishlistItem,
-    PlayerSummary,
-    OwnedGamesPayload,
-    PlayerStatsPayload,
-    AchievementSchemaEntry,
-    RecentlyPlayedGamesPayload,
-)
 from ..api.public import (
     get_friend_list,
     get_owned_games,
@@ -33,6 +21,17 @@ from ..api.public import (
 )
 from ...steam_config import SteamConfig
 from ..api.endpoints import COMMUNITY_ASSETS_TEMPLATE
+from ..api.models.base import dump_json_type, validate_json_type
+from ..api.models.player import (
+    PlayerBan,
+    FriendEntry,
+    PlayerSummary,
+    OwnedGamesPayload,
+    PlayerStatsPayload,
+    AchievementSchemaEntry,
+    RecentlyPlayedGamesPayload,
+)
+from ..api.models.wishlist import WishlistItem
 from ..database.model_cache import SteamCache
 
 # GetPlayerSummaries 单次请求的 steamid 上限，写死不再配置
@@ -54,10 +53,10 @@ def _normalize_achievement_icon_url(url: str) -> str:
 def _normalize_achievement_icons(entries: list[AchievementSchemaEntry]) -> None:
     """同时迁移已解锁与灰化图标；缓存命中也执行，修复历史缓存。"""
     for entry in entries:
-        if "icon" in entry:
-            entry["icon"] = _normalize_achievement_icon_url(entry["icon"])
-        if "icongray" in entry:
-            entry["icongray"] = _normalize_achievement_icon_url(entry["icongray"])
+        if entry.icon:
+            entry.icon = _normalize_achievement_icon_url(entry.icon)
+        if entry.icongray:
+            entry.icongray = _normalize_achievement_icon_url(entry.icongray)
 
 
 async def _request_summaries(chunk: list[str], key: str) -> list[PlayerSummary]:
@@ -189,7 +188,7 @@ async def fetch_player_achievements(
             keys,
             cooldown_seconds=cooldown,
         )
-        if "success" not in payload or payload["success"]:
+        if payload.success is not False:
             return payload
     if payload is None:
         raise RuntimeError("成就请求未执行")
@@ -209,13 +208,13 @@ async def fetch_achievement_schema(
     """取成就定义；命中持久缓存直接返回，未命中才走密钥池并回写。"""
     cached = await SteamCache.get_value(_SCHEMA_CACHE_TYPE, appid)
     if cached:
-        entries = msgspec.json.decode(cached, type=list[AchievementSchemaEntry])
+        entries = validate_json_type(list[AchievementSchemaEntry], cached)
     else:
         entries = await request_with_api_key(partial(_request_schema, appid), keys, cooldown_seconds=cooldown)
 
     _normalize_achievement_icons(entries)
     if not cached and entries:
-        encoded = msgspec.json.encode(entries).decode("utf-8")
+        encoded = dump_json_type(list[AchievementSchemaEntry], entries)
         await SteamCache.upsert(_SCHEMA_CACHE_TYPE, appid, encoded, int(time.time()))
     return entries
 
@@ -234,11 +233,11 @@ async def fetch_global_achievement_percentages(appid: str) -> dict[str, str]:
     entries = await get_global_achievement_percentages(appid, base_url=api_base())
     percentages: dict[str, str] = {}
     for entry in entries:
-        if "name" not in entry or "percent" not in entry:
+        if not entry.name or not entry.percent:
             continue
-        percent = _normalize_global_percent(entry["percent"])
+        percent = _normalize_global_percent(entry.percent)
         if percent:
-            percentages[entry["name"]] = percent
+            percentages[entry.name] = percent
     return percentages
 
 

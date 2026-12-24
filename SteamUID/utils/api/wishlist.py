@@ -1,8 +1,8 @@
 """IWishlistService 愿望单读写：查询可用 key 或 access_token，增删需 access_token。"""
 
 from .client import make_async_client, request_ok_response
-from .models import WishlistItem, WishlistResponse, WishlistMutationResponse
 from .endpoints import WISHLIST_ADD, WISHLIST_REMOVE, API_BASE_DEFAULT, API_GET_WISHLIST
+from .models.wishlist import WishlistItem, WishlistResponse, WishlistMutationResponse
 
 _TAG = "愿望单"
 
@@ -22,9 +22,7 @@ async def get_wishlist_with_token(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: WishlistResponse = resp.json()
-    response = payload["response"]
-    return response["items"] if "items" in response else []
+    return WishlistResponse.model_validate_json(resp.content).response.items
 
 
 async def _call_wishlist_api(
@@ -42,8 +40,7 @@ async def _call_wishlist_api(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "POST", url, tag=_TAG, data=data, timeout=timeout)
 
-    payload: WishlistMutationResponse = resp.json()
-    return payload
+    return WishlistMutationResponse.model_validate_json(resp.content)
 
 
 async def add_to_wishlist(

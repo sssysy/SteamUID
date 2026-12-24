@@ -5,7 +5,6 @@ import asyncio
 
 from ..utils.maps import flag_emoji
 from ..steam_config import SteamConfig
-from ..utils.api.models import PlayerSummary, OwnedGamesPayload
 from ..utils.helper.level import load_level_badge
 from ..utils.helper.price import sum_library_value
 from ..utils.helper.config import region, region_cc, region_lang, use_profile_card_bg
@@ -20,6 +19,7 @@ from ..utils.helper.steamid import (
     steamid64_to_community_url,
 )
 from ..utils.helper.steam_api import fetch_owned_games, fetch_player_summaries
+from ..utils.api.models.player import PlayerSummary, OwnedGamesPayload
 from ..utils.helper.game_detail import preferred_game_name
 from ..utils.render.html.info_card import InfoCard, render_info_card
 from ..utils.render.html.static_assets import get_img_cache_url, get_default_avatar_url
@@ -30,16 +30,14 @@ _MINUTES_PER_HOUR = 60
 
 async def _presence(player: PlayerSummary) -> tuple[str, str]:
     """返回 (状态文案, 色调)；游戏中优先于在线状态。"""
-    if "gameid" in player and player["gameid"]:
-        title = player["gameextrainfo"] if "gameextrainfo" in player else ""
+    if player.gameid:
         title = await preferred_game_name(
-            player["gameid"],
-            fallback=title or player["gameid"],
+            player.gameid,
+            fallback=player.gameextrainfo or player.gameid,
             lang=region_lang(),
         )
         return (f"游戏中：{title}" if title else "游戏中"), "ingame"
-    state = player["personastate"] if "personastate" in player else 0
-    if state != 0:
+    if player.personastate != 0:
         return "在线", "online"
     return "离线", "offline"
 
@@ -53,14 +51,13 @@ def _account_age(timecreated: int) -> str:
 
 def _library_totals(payload: OwnedGamesPayload) -> tuple[int, int, list[str]]:
     """返回 (游戏数, 总时长分钟, appid 列表)，跳过无 appid 的异常条目。"""
-    games = payload["games"] if "games" in payload else []
     total_minutes = 0
     appids: list[str] = []
-    for game in games:
-        if "appid" not in game:
+    for game in payload.games:
+        if not game.appid:
             continue
-        appids.append(str(game["appid"]))
-        total_minutes += game["playtime_forever"] if "playtime_forever" in game else 0
+        appids.append(str(game.appid))
+        total_minutes += game.playtime_forever
     return len(appids), total_minutes, appids
 
 
@@ -87,8 +84,8 @@ async def build_steam_info(steamid64: str) -> bytes:
         load_level_badge(profile.level),
     )
     status_text, status_tone = await _presence(player)
-    country = player["loccountrycode"] if "loccountrycode" in player else ""
-    created = player["timecreated"] if "timecreated" in player else 0
+    country = player.loccountrycode
+    created = player.timecreated
 
     # 开关开启时顶层底图只认个人资料背景，取不到交给模板回落自定义 / 默认底图
     if use_profile_card_bg():

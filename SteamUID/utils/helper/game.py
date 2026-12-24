@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from gsuid_core.logger import logger
 
 from .config import api_base, store_base
-from ..api.models import StoreBrowseItem, StoreSearchItem
 from ..api.public import search_store, get_store_items
 from ...steam_config import SteamConfig
+from ..api.models.store import StoreBrowseItem, StoreSearchItem
 
 _LANG = "schinese"
 _TAG = "[Steam·游戏解析]"
@@ -27,16 +27,16 @@ class GameRef:
 
 def _candidates(items: list[StoreSearchItem]) -> list[StoreSearchItem]:
     """优先保留 app 候选；搜索异常时仍允许从带 id / name 的条目回落。"""
-    apps = [item for item in items if "type" in item and item["type"] == "app" and "id" in item and "name" in item]
+    apps = [item for item in items if item.type == "app" and item.id and item.name]
     if apps:
         return apps
-    return [item for item in items if "id" in item and "name" in item]
+    return [item for item in items if item.id and item.name]
 
 
 def _exact_target(items: list[StoreSearchItem], raw: str) -> StoreSearchItem | None:
     normalized = raw.casefold()
     for item in items:
-        if item["name"].casefold() == normalized:
+        if item.name.casefold() == normalized:
             return item
     return None
 
@@ -48,7 +48,7 @@ async def _load_details(items: list[StoreSearchItem], *, cc: str) -> dict[str, S
         logger.debug(f"{_TAG} 未配置 Steam API Key，跳过 DLC 类型识别")
         return {}
 
-    appids = [str(item["id"]) for item in items[:_DETAIL_BATCH_SIZE]]
+    appids = [str(item.id) for item in items[:_DETAIL_BATCH_SIZE]]
     (result,) = await asyncio.gather(
         get_store_items(appids, lang=_LANG, cc=cc, key=keys[0], base_url=api_base()),
         return_exceptions=True,
@@ -59,20 +59,20 @@ async def _load_details(items: list[StoreSearchItem], *, cc: str) -> dict[str, S
 
     details: dict[str, StoreBrowseItem] = {}
     for item in result:
-        if "appid" in item:
-            details[str(item["appid"])] = item
+        if item.appid:
+            details[str(item.appid)] = item
     return details
 
 
 def _is_dlc(item: StoreSearchItem, details: dict[str, StoreBrowseItem]) -> bool | None:
     """返回 True / False；批量结果未覆盖该候选时返回 None。"""
-    key = str(item["id"])
+    key = str(item.id)
     if key not in details:
         return None
     detail = details[key]
-    if "type" not in detail:
+    if "type" not in detail.model_fields_set:
         return None
-    return detail["type"] == _STORE_APP_TYPE_DLC
+    return detail.type == _STORE_APP_TYPE_DLC
 
 
 def _pick_target(
@@ -89,7 +89,7 @@ def _pick_target(
         return items[0], False
 
     if exact is not None and _is_dlc(exact, details) is True:
-        raise ValueError(f"[{exact['name']}] 是 DLC，当前功能不匹配 DLC，请使用本体名称或 AppID")
+        raise ValueError(f"[{exact.name}] 是 DLC，当前功能不匹配 DLC，请使用本体名称或 AppID")
 
     if exact is not None:
         return exact, True
@@ -118,7 +118,7 @@ async def resolve_game_ref(query: str, *, cc: str, allow_dlc: bool = False) -> G
 
     details = {} if allow_dlc else await _load_details(candidates, cc=cc)
     target, exact = _pick_target(candidates, raw, allow_dlc=allow_dlc, details=details)
-    return GameRef(appid=str(target["id"]), name=target["name"], exact=exact)
+    return GameRef(appid=str(target.id), name=target.name, exact=exact)
 
 
 def match_tip_text(ref: GameRef) -> str:

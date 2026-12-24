@@ -1,12 +1,12 @@
 """IFamilyGroupsService 家庭组与家庭共享库查询，凭据为 access_token。"""
 
 from .client import make_async_client, request_ok_response
-from .models import SharedLibraryAppsResponse, FamilyGroupForUserResponse
 from .endpoints import (
     API_BASE_DEFAULT,
     FAMILY_GET_GROUP_FOR_USER,
     FAMILY_GET_SHARED_LIBRARY_APPS,
 )
+from .models.family import SharedLibraryAppsResponse, FamilyGroupForUserResponse
 
 _TAG = "家庭库"
 
@@ -26,8 +26,7 @@ async def get_family_group_for_user(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: FamilyGroupForUserResponse = resp.json()
-    return payload
+    return FamilyGroupForUserResponse.model_validate_json(resp.content)
 
 
 async def get_shared_library_apps(
@@ -52,5 +51,4 @@ async def get_shared_library_apps(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, params=params, timeout=timeout)
 
-    payload: SharedLibraryAppsResponse = resp.json()
-    return payload
+    return SharedLibraryAppsResponse.model_validate_json(resp.content)

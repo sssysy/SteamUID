@@ -6,13 +6,13 @@
 import httpx
 
 from .client import request_ok_response
-from .models import RegisterCdKeyResponse, DiscoveryQueueResponse
 from .endpoints import (
     STORE_APP_PAGE,
     STORE_BASE_DEFAULT,
     STORE_REGISTER_KEY,
     STORE_GENERATE_DISCOVERY_QUEUE,
 )
+from .models.store import RegisterCdKeyResponse, DiscoveryQueueResponse
 
 _TAG = "商店操作"
 
@@ -50,8 +50,7 @@ async def register_cdkey(
         headers=headers,
         timeout=timeout,
     )
-    payload: RegisterCdKeyResponse = resp.json()
-    return payload
+    return RegisterCdKeyResponse.model_validate_json(resp.content)
 
 
 async def generate_discovery_queue(
@@ -80,8 +79,7 @@ async def generate_discovery_queue(
         timeout=timeout,
     )
 
-    payload: DiscoveryQueueResponse = resp.json()
-    return payload["queue"] if "queue" in payload else []
+    return DiscoveryQueueResponse.model_validate_json(resp.content).queue
 
 
 async def clear_discovery_queue_app(

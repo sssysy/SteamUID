@@ -15,17 +15,17 @@ from urllib.parse import unquote, urlparse
 import httpx
 
 from .client import make_async_client, request_ok_response
-from .models import (
-    SetTokenResponse,
-    AccessTokenPayload,
-    AjaxRefreshResponse,
-    FinalizeLoginResponse,
-)
 from .endpoints import (
     LOGIN_FINALIZE,
     LOGIN_AJAX_REFRESH,
     LOGIN_BASE_DEFAULT,
     STORE_BASE_DEFAULT,
+)
+from .models.auth import (
+    SetTokenResponse,
+    AccessTokenPayload,
+    AjaxRefreshResponse,
+    FinalizeLoginResponse,
 )
 
 _TAG = "账户令牌"
@@ -137,8 +137,8 @@ async def _post_store_settoken(
         headers=_store_origin_headers(),
         timeout=timeout,
     )
-    payload: SetTokenResponse = resp.json()
-    if "result" not in payload or payload["result"] != 1:
+    payload = SetTokenResponse.model_validate_json(resp.content)
+    if payload.result != 1:
         raise ValueError("Steam settoken 签发商店会话失败")
 
     token = _extract_cookie_token(resp, _LOGIN_COOKIE_NAME)
@@ -174,22 +174,22 @@ async def finalize_web_login(
             timeout=timeout,
         )
         rotated = _extract_cookie_token(resp, _REFRESH_COOKIE_NAME)
-        body: FinalizeLoginResponse = resp.json()
-        if "transfer_info" not in body or not body["transfer_info"]:
+        body = FinalizeLoginResponse.model_validate_json(resp.content)
+        if not body.transfer_info:
             raise ValueError("Steam finalizelogin 缺少 transfer_info")
 
         store_url = ""
         store_params: dict[str, str] | None = None
-        for entry in body["transfer_info"]:
-            if "url" in entry and entry["url"].startswith(f"{STORE_BASE_DEFAULT}/") and "params" in entry:
-                store_url = entry["url"]
-                store_params = dict(entry["params"])
+        for entry in body.transfer_info:
+            if entry.url.startswith(f"{STORE_BASE_DEFAULT}/"):
+                store_url = entry.url
+                store_params = dict(entry.params)
                 break
         if not store_url or store_params is None:
             raise ValueError("Steam finalizelogin 未返回商店 settoken 目标")
 
         # settoken 必须补齐 steamID，否则服务端返回 result=8(InvalidParam)
-        target_steamid = body["steamID"] if "steamID" in body and body["steamID"] else steamid
+        target_steamid = body.steamID if body.steamID else steamid
         store_params["steamID"] = target_steamid
         access_token = await _post_store_settoken(
             client,
@@ -199,10 +199,8 @@ async def finalize_web_login(
             timeout=timeout,
         )
 
-    result: AccessTokenPayload = {"access_token": access_token}
-    if rotated is not None and rotated != refresh_token:
-        result["refresh_token"] = rotated
-    return result
+    new_refresh = rotated if rotated is not None and rotated != refresh_token else ""
+    return AccessTokenPayload(access_token=access_token, refresh_token=new_refresh)
 
 
 async def refresh_web_access_token(
@@ -239,29 +237,27 @@ async def refresh_web_access_token(
             timeout=timeout,
         )
         rotated = _extract_cookie_token(resp, _REFRESH_COOKIE_NAME)
-        body: AjaxRefreshResponse = resp.json()
-        if "success" not in body or not body["success"] or "login_url" not in body or not body["login_url"]:
+        body = AjaxRefreshResponse.model_validate_json(resp.content)
+        if not body.success or not body.login_url:
             raise ValueError("Steam ajaxrefresh 续期失败")
 
         settoken_params: dict[str, str] = {}
-        if "steamID" in body:
-            settoken_params["steamID"] = body["steamID"]
-        if "nonce" in body:
-            settoken_params["nonce"] = body["nonce"]
-        if "auth" in body:
-            settoken_params["auth"] = body["auth"]
-        if "redir" in body:
-            settoken_params["redir"] = body["redir"]
+        if body.steamID:
+            settoken_params["steamID"] = body.steamID
+        if body.nonce:
+            settoken_params["nonce"] = body.nonce
+        if body.auth:
+            settoken_params["auth"] = body.auth
+        if body.redir:
+            settoken_params["redir"] = body.redir
 
         access_token = await _post_store_settoken(
             client,
-            body["login_url"],
+            body.login_url,
             settoken_params,
             store_base_url=store_base_url,
             timeout=timeout,
         )
 
-    result: AccessTokenPayload = {"access_token": access_token}
-    if rotated is not None and rotated != refresh_token:
-        result["refresh_token"] = rotated
-    return result
+    new_refresh = rotated if rotated is not None and rotated != refresh_token else ""
+    return AccessTokenPayload(access_token=access_token, refresh_token=new_refresh)

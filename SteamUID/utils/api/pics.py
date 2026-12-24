@@ -4,11 +4,10 @@
 """
 
 from dataclasses import dataclass
-from collections.abc import Mapping
 
 from .client import make_async_client, request_ok_response
-from .models import PicsInfoResponse
 from .endpoints import STEAMCMD_INFO_URL
+from .models.third_party import PicsInfoResponse
 
 _TAG = "构建信息"
 
@@ -19,13 +18,6 @@ class AppBuildMeta:
 
     buildid: str
     depot_manifests: dict[str, str]
-
-
-def _as_map(value: object) -> Mapping[str, object]:
-    """steamcmd 响应里子对象类型未知，在此边界处收窄为映射。"""
-    if not isinstance(value, dict):
-        raise ValueError("steamcmd 响应格式异常")
-    return value
 
 
 async def get_app_info(
@@ -43,8 +35,7 @@ async def get_app_info(
     async with make_async_client(proxy=proxy, timeout=timeout) as client:
         resp = await request_ok_response(client, "GET", url, tag=_TAG, timeout=timeout)
 
-    payload: PicsInfoResponse = resp.json()
-    return payload
+    return PicsInfoResponse.model_validate_json(resp.content)
 
 
 async def get_app_build_meta(
@@ -57,38 +48,28 @@ async def get_app_build_meta(
     aid = str(appid).strip()
     payload = await get_app_info(aid, proxy=proxy, timeout=timeout)
 
-    if "data" not in payload or aid not in payload["data"]:
+    if aid not in payload.data:
         raise ValueError(f"steamcmd 未返回 app {aid} 的数据")
-    data: Mapping[str, object] = payload["data"]
-    entry = _as_map(data[aid])
+    entry = payload.data[aid]
 
-    if "depots" not in entry:
+    if entry.depots is None:
         raise ValueError(f"app {aid} 缺少 depots 字段")
-    depots = _as_map(entry["depots"])
+    depots = entry.depots
 
-    if "branches" not in depots:
+    if "public" not in depots.branches:
         raise ValueError(f"app {aid} 缺少公开分支信息")
-    branches = _as_map(depots["branches"])
-    if "public" not in branches:
-        raise ValueError(f"app {aid} 缺少公开分支信息")
-    public = _as_map(branches["public"])
-    buildid = public["buildid"] if "buildid" in public else ""
-    if not isinstance(buildid, str) or not buildid:
+    buildid = depots.branches["public"].buildid
+    if not buildid:
         raise ValueError(f"app {aid} 的公开分支缺少 buildid")
 
     manifests: dict[str, str] = {}
-    for depot_id, depot_value in depots.items():
-        if not depot_id.isdigit():
+    for depot_id, depot in depots.entries.items():
+        if depot.sharedinstall is not None or depot.depotfromapp is not None:
             continue
-        depot = _as_map(depot_value)
-        if "sharedinstall" in depot or "depotfromapp" in depot or "manifests" not in depot:
+        if "public" not in depot.manifests:
             continue
-        depot_manifests = _as_map(depot["manifests"])
-        if "public" not in depot_manifests:
-            continue
-        manifest = _as_map(depot_manifests["public"])
-        gid = manifest["gid"] if "gid" in manifest else ""
-        if isinstance(gid, str) and gid:
+        gid = depot.manifests["public"].gid
+        if gid:
             manifests[depot_id] = gid
 
     return AppBuildMeta(buildid=buildid, depot_manifests=manifests)

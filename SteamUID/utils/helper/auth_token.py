@@ -72,15 +72,15 @@ async def renew_access_token(
             logger.warning(f"{_TAG} 刷新 access_token 失败 steamid={steamid64}: {type(error).__name__}")
             return None
 
-        if "access_token" not in payload or not payload["access_token"]:
+        if not payload.access_token:
             logger.warning(f"{_TAG} 刷新返回缺少 access_token steamid={steamid64}")
             return None
 
-        new_access_token = payload["access_token"]
+        new_access_token = payload.access_token
         # 轮换出来的 refresh_token 必须立刻落库，旧的一旦被服务端替换就会失效
         rotated = account.refresh_token
-        if "refresh_token" in payload and payload["refresh_token"]:
-            rotated = payload["refresh_token"]
+        if payload.refresh_token:
+            rotated = payload.refresh_token
             logger.info(f"{_TAG} refresh_token 已轮换 steamid={steamid64}")
 
         session_id = account.session_id or generate_session_id()

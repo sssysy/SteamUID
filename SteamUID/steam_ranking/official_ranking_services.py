@@ -6,12 +6,12 @@ from collections.abc import Sequence
 from gsuid_core.models import Event
 
 from ..steam_config import SteamConfig
-from ..utils.api.models import OwnedGamesPayload
 from ..utils.helper.bind import get_main_steamid64
 from ..utils.helper.config import region_cc, region_lang, griddb_cover_key
 from ..utils.helper.library import LibraryGame
 from ..utils.helper.profile import SteamProfile, load_profile_assets, load_card_background_name
 from ..utils.helper.steam_api import fetch_owned_games
+from ..utils.api.models.player import OwnedGamesPayload
 from ..utils.helper.game_cover import resolve_cover_names
 from ..utils.helper.game_detail import resolve_game_names, preferred_game_names
 from ..utils.render.html.account_pill import PillAccount
@@ -31,17 +31,17 @@ def _limit_of(words: Sequence[str]) -> int:
 
 def _played_games(payload: OwnedGamesPayload) -> list[LibraryGame]:
     """把接口游戏库转为只含正时长的列表。"""
-    if "games" not in payload:
+    if "games" not in payload.model_fields_set:
         raise ValueError("未能获取该账号的游戏库，可能资料未公开或暂无游戏")
 
     games = [
         LibraryGame(
-            appid=str(game["appid"]),
-            name=game["name"] if "name" in game else "",
-            playtime_minutes=game["playtime_forever"] if "playtime_forever" in game else 0,
+            appid=str(game.appid),
+            name=game.name,
+            playtime_minutes=game.playtime_forever,
         )
-        for game in payload["games"]
-        if "appid" in game
+        for game in payload.games
+        if game.appid
     ]
     return [game for game in games if game.playtime_minutes > 0]
 

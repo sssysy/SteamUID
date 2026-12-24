@@ -9,13 +9,13 @@ from gsuid_core.models import Event
 
 from ..steam_config import SteamConfig
 from .status_services import PERSONA_TEXT
-from ..utils.api.models import FriendEntry, PlayerSummary
 from ..utils.downloader import download
 from ..utils.helper.bind import get_main_steamid64
 from ..utils.helper.config import region_cc, region_lang, griddb_cover_key
 from ..utils.helper.command import resolve_target
 from ..utils.helper.profile import load_card_background_name, load_mini_background_name
 from ..utils.helper.steam_api import fetch_friend_list, fetch_player_summaries
+from ..utils.api.models.player import FriendEntry, PlayerSummary
 from ..utils.helper.game_cover import resolve_cover_names
 from ..utils.helper.game_detail import preferred_game_names
 from ..utils.render.html.account_pill import PillAccount
@@ -48,12 +48,11 @@ class _OnlineFriend:
 
 def _presence(player: PlayerSummary) -> tuple[int, str, str, str] | None:
     """返回 (分组, 状态文案, 色调, appid)；离线返回 None。"""
-    game_id = player["gameid"] if "gameid" in player else ""
-    if game_id:
-        title = player["gameextrainfo"] if "gameextrainfo" in player else ""
-        return 0, f"游戏中：{title}" if title else "游戏中", "ingame", game_id
+    if player.gameid:
+        title = player.gameextrainfo
+        return 0, f"游戏中：{title}" if title else "游戏中", "ingame", player.gameid
 
-    state = player["personastate"] if "personastate" in player else 0
+    state = player.personastate
     if state == 0:
         return None
     text = PERSONA_TEXT[state] if state in PERSONA_TEXT else "在线"
@@ -92,11 +91,9 @@ async def _localized_statuses(entries: Sequence[_OnlineFriend], *, lang: str) ->
 
 def _avatar_url(player: PlayerSummary) -> str:
     """取药丸尺寸足够的头像直链；缺失时返回空串。"""
-    if "avatarmedium" in player and player["avatarmedium"]:
-        return player["avatarmedium"]
-    if "avatar" in player:
-        return player["avatar"]
-    return ""
+    if player.avatarmedium:
+        return player.avatarmedium
+    return player.avatar
 
 
 def _online_friends(
@@ -106,9 +103,9 @@ def _online_friends(
     """按好友列表原顺序收集在线好友，再按分组做稳定排序。"""
     entries: list[_OnlineFriend] = []
     for friend in friends:
-        if "steamid" not in friend:
+        if not friend.steamid:
             continue
-        steamid64 = friend["steamid"]
+        steamid64 = friend.steamid
         if steamid64 not in summaries:
             continue
         player = summaries[steamid64]
@@ -119,7 +116,7 @@ def _online_friends(
         entries.append(
             _OnlineFriend(
                 steamid64=steamid64,
-                name=player["personaname"] if "personaname" in player else "",
+                name=player.personaname,
                 avatar_url=_avatar_url(player),
                 status_text=status_text,
                 status_tone=status_tone,
@@ -205,9 +202,9 @@ async def build_friend_status_image(ev: Event) -> bytes:
     if not friends:
         raise ValueError("该账号好友列表未公开，或没有好友")
 
-    friend_ids = list(dict.fromkeys(friend["steamid"] for friend in friends if "steamid" in friend))
+    friend_ids = list(dict.fromkeys(friend.steamid for friend in friends if friend.steamid))
     players = await fetch_player_summaries(friend_ids, keys=keys, cooldown=cooldown)
-    summaries = {player["steamid"]: player for player in players if "steamid" in player}
+    summaries = {player.steamid: player for player in players if player.steamid}
 
     online = _online_friends(friends, summaries)
     if not online:

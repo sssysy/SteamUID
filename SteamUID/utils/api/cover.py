@@ -6,7 +6,6 @@
 from collections.abc import Sequence
 
 from .client import make_async_client, request_ok_response
-from .models import GridDbBatchEntry, GridDbBatchResponse, GridDbGridsResponse
 from .endpoints import (
     GRIDDB_API_BASE,
     APP_ICON_TEMPLATE,
@@ -14,6 +13,7 @@ from .endpoints import (
     COVER_ASSET_TEMPLATE,
     SHARED_CDN_BASE_DEFAULT,
 )
+from .models.third_party import GridDbBatchEntry, GridDbBatchResponse, GridDbGridsResponse
 
 _TAG = "游戏封面"
 
@@ -80,8 +80,7 @@ async def fetch_griddb_grids(
             timeout=timeout,
         )
 
-    payload: GridDbGridsResponse = resp.json()
-    return payload
+    return GridDbGridsResponse.model_validate_json(resp.content)
 
 
 async def fetch_griddb_grids_batch(
@@ -108,5 +107,4 @@ async def fetch_griddb_grids_batch(
             timeout=timeout,
         )
 
-    payload: GridDbBatchResponse = resp.json()
-    return payload["data"] if "data" in payload else []
+    return GridDbBatchResponse.model_validate_json(resp.content).data

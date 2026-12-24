@@ -8,7 +8,6 @@ from gsuid_core.bot import Bot
 from gsuid_core.models import Event
 from gsuid_core.utils.database.models import Subscribe
 
-from ..utils.api.models import AppDetailsEntry
 from ..utils.helper.bind import (
     scope_name,
     scope_task_rows,
@@ -25,6 +24,7 @@ from ..utils.helper.price import (
     fetch_price_overviews,
 )
 from ..utils.helper.config import region, region_cc, region_lang, griddb_cover_key
+from ..utils.api.models.store import AppDetailsEntry
 from ..utils.helper.game_cover import resolve_cover_names
 from ..utils.helper.price_drop import (
     BASELINE_TASK,
@@ -117,7 +117,7 @@ def _mode_label(mode: PriceMode) -> str:
 
 async def _initialize_history_mode(appid: str, baseline: PriceBaseline) -> None:
     """首次建立史低订阅时吸收当前史低，不触发轮询推送。"""
-    if "final" not in baseline:
+    if baseline.final is None:
         return
     key = history_low_key(appid, region_cc())
     raw = await SteamCache.get_value(HISTORY_LOW_CACHE_TYPE, key)
@@ -125,32 +125,32 @@ async def _initialize_history_mode(appid: str, baseline: PriceBaseline) -> None:
         return
 
     cache = history_low_from_json(raw)
-    if cache["status"] != "ok" or cache["lowest"] is None:
+    if cache.status != "ok" or cache.lowest is None:
         return
 
-    final = baseline["final"]
+    final = baseline.final
     changed = False
-    if final < cache["lowest"]:
-        cache["lowest"] = final
-        if "currency" in baseline:
-            cache["currency"] = baseline["currency"]
-        cache["timestamp"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if final < cache.lowest:
+        cache.lowest = final
+        if baseline.currency:
+            cache.currency = baseline.currency
+        cache.timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         changed = True
-    if final <= cache["lowest"]:
-        if not cache["at_low_notified"]:
-            cache["at_low_notified"] = True
+    if final <= cache.lowest:
+        if not cache.at_low_notified:
+            cache.at_low_notified = True
             changed = True
-    elif cache["at_low_notified"]:
-        cache["at_low_notified"] = False
+    elif cache.at_low_notified:
+        cache.at_low_notified = False
         changed = True
 
     if changed:
-        cache["checked_at"] = int(datetime.now(timezone.utc).timestamp())
+        cache.checked_at = int(datetime.now(timezone.utc).timestamp())
         await SteamCache.upsert(
             HISTORY_LOW_CACHE_TYPE,
             key,
             history_low_to_json(cache),
-            cache["checked_at"],
+            cache.checked_at,
         )
 
 
@@ -189,10 +189,10 @@ async def _subscribe(bot: Bot, ev: Event, mode: PriceMode) -> None:
 
     prices = await fetch_price_overviews([ref.appid], cc=region_cc())
     entry = prices[ref.appid] if ref.appid in prices else None
-    if entry is None or "success" not in entry or not entry["success"]:
+    if entry is None or not entry.success:
         raise ValueError(_FETCH_FAILED)
     data = entry_data(entry)
-    if data is not None and "is_free" in data and data["is_free"]:
+    if data is not None and data.is_free:
         raise ValueError(_NO_PRICE)
     overview = price_overview(entry)
     if overview is None:

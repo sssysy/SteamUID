@@ -4,12 +4,11 @@
 推送选项也放这里，供配置层组装后注入推送层，避免 utils 反向依赖配置。
 """
 
-from typing import Literal, TypedDict
+from typing import Literal
 from dataclasses import field, dataclass
 
-import msgspec
-
-from ..api.models import PlayerSummary, PlayerAchievement
+from ..api.models.base import SteamModel, dump_json_type, validate_json_type
+from ..api.models.player import PlayerSummary, PlayerAchievement
 
 # 成就事件：同一玩家同一游戏的成就往下拼成一张卡，其余事件一个一张卡
 ACHIEVEMENT_KIND = "获得成就"
@@ -85,48 +84,44 @@ class UserStatusEvent:
     avatar: str = ""
 
 
-class StatusSnapshot(TypedDict, total=False):
+class StatusSnapshot(SteamModel):
     """状态基线，只存比对与文案需要的字段。"""
 
-    gameid: str
-    gameextrainfo: str
-    personastate: int
-    personaname: str
-    avatarfull: str
+    gameid: str = ""
+    gameextrainfo: str = ""
+    personastate: int | None = None
+    personaname: str = ""
+    avatarfull: str = ""
 
 
 def to_snapshot(player: PlayerSummary) -> StatusSnapshot:
-    """从玩家摘要提取基线字段，缺失的字段不进快照。"""
-    snapshot = StatusSnapshot()
-    if "gameid" in player:
-        snapshot["gameid"] = player["gameid"]
-    if "gameextrainfo" in player:
-        snapshot["gameextrainfo"] = player["gameextrainfo"]
-    if "personaname" in player:
-        snapshot["personaname"] = player["personaname"]
-    if "personastate" in player:
-        snapshot["personastate"] = player["personastate"]
-    if "avatarfull" in player:
-        snapshot["avatarfull"] = player["avatarfull"]
-    return snapshot
+    """从玩家摘要提取基线字段；未下发 personastate 时记为 None。"""
+    personastate = player.personastate if "personastate" in player.model_fields_set else None
+    return StatusSnapshot(
+        gameid=player.gameid,
+        gameextrainfo=player.gameextrainfo,
+        personastate=personastate,
+        personaname=player.personaname,
+        avatarfull=player.avatarfull,
+    )
 
 
 def snapshot_to_json(snapshot: StatusSnapshot) -> str:
-    return msgspec.json.encode(snapshot).decode()
+    return snapshot.model_dump_json(exclude_none=True)
 
 
 def snapshot_from_json(raw: str) -> StatusSnapshot:
-    """解析基线 JSON；结构非法时抛 msgspec.ValidationError。"""
-    return msgspec.json.decode(raw, type=StatusSnapshot)
+    """解析基线 JSON；结构非法时抛 ValidationError。"""
+    return StatusSnapshot.model_validate_json(raw)
 
 
 def names_to_json(names: list[str]) -> str:
-    return msgspec.json.encode(names).decode()
+    return dump_json_type(list[str], names)
 
 
 def names_from_json(raw: str) -> list[str]:
-    """解析已解锁成就基线；结构非法时抛 msgspec.ValidationError。"""
-    return msgspec.json.decode(raw, type=list[str])
+    """解析已解锁成就基线；结构非法时抛 ValidationError。"""
+    return validate_json_type(list[str], raw)
 
 
 def diff_status(
@@ -142,17 +137,14 @@ def diff_status(
     if prev is None:
         return []
 
-    cur_name = cur["personaname"] if "personaname" in cur else ""
-    prev_name = prev["personaname"] if "personaname" in prev else ""
-    nickname = cur_name or prev_name
-    avatar = cur["avatarfull"] if "avatarfull" in cur else ""
+    nickname = cur.personaname or prev.personaname
+    avatar = cur.avatarfull
     events: list[UserStatusEvent] = []
 
-    prev_game = prev["gameid"] if "gameid" in prev else ""
-    cur_game = cur["gameid"] if "gameid" in cur else ""
+    prev_game = prev.gameid
+    cur_game = cur.gameid
     if prev_game != cur_game:
         if prev_game:
-            prev_title = prev["gameextrainfo"] if "gameextrainfo" in prev else ""
             events.append(
                 UserStatusEvent(
                     kind="结束游戏",
@@ -160,12 +152,11 @@ def diff_status(
                     ts=ts,
                     nickname=nickname,
                     appid=prev_game,
-                    game_name=prev_title,
+                    game_name=prev.gameextrainfo,
                     avatar=avatar,
                 )
             )
         if cur_game:
-            cur_title = cur["gameextrainfo"] if "gameextrainfo" in cur else ""
             events.append(
                 UserStatusEvent(
                     kind="开始游戏",
@@ -173,14 +164,14 @@ def diff_status(
                     ts=ts,
                     nickname=nickname,
                     appid=cur_game,
-                    game_name=cur_title,
+                    game_name=cur.gameextrainfo,
                     avatar=avatar,
                 )
             )
 
-    if "personastate" in prev and "personastate" in cur:
-        prev_online = prev["personastate"] != 0
-        cur_online = cur["personastate"] != 0
+    if prev.personastate is not None and cur.personastate is not None:
+        prev_online = prev.personastate != 0
+        cur_online = cur.personastate != 0
         if prev_online != cur_online:
             events.append(
                 UserStatusEvent(
@@ -198,10 +189,10 @@ def unlocked_names(entries: list[PlayerAchievement]) -> list[str]:
     """已解锁成就的 apiname，保持接口返回顺序。"""
     names: list[str] = []
     for entry in entries:
-        if "apiname" not in entry:
+        if not entry.apiname:
             continue
-        if "achieved" in entry and entry["achieved"]:
-            names.append(entry["apiname"])
+        if entry.achieved:
+            names.append(entry.apiname)
     return names
 
 

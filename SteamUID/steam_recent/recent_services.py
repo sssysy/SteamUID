@@ -7,11 +7,11 @@ from gsuid_core.logger import logger
 from gsuid_core.ai_core.trigger_bridge import ai_return
 
 from ..steam_config import SteamConfig
-from ..utils.api.models import RecentlyPlayedGame
 from ..utils.helper.config import region_cc, region_lang, griddb_cover_key
 from ..utils.helper.profile import load_profile_assets, load_card_background_name
 from ..utils.helper.ranking import format_duration
 from ..utils.helper.steam_api import fetch_recently_played_games
+from ..utils.api.models.player import RecentlyPlayedGame
 from ..utils.helper.game_cover import resolve_cover_names
 from ..utils.helper.game_detail import resolve_game_names, preferred_game_names
 from ..utils.render.html.account_pill import PillAccount
@@ -28,12 +28,11 @@ def _ranked(games: Sequence[RecentlyPlayedGame]) -> list[tuple[str, int, str]]:
     """过滤零时长后按近两周分钟数降序截断，返回 (appid, 分钟, 接口名)。"""
     rows: list[tuple[str, int, str]] = []
     for game in games:
-        if "appid" not in game:
+        if not game.appid:
             continue
-        minutes = game["playtime_2weeks"] if "playtime_2weeks" in game else 0
-        if minutes <= 0:
+        if game.playtime_2weeks <= 0:
             continue
-        rows.append((str(game["appid"]), minutes, game["name"] if "name" in game else ""))
+        rows.append((str(game.appid), game.playtime_2weeks, game.name))
     rows.sort(key=lambda row: row[1], reverse=True)
     return rows[:_MAX_ROWS]
 
@@ -99,8 +98,7 @@ async def build_recent_play(steamid64: str) -> bytes:
         keys=keys,
         cooldown=SteamConfig.get_config("KeyPoolCooldown").data,
     )
-    games = payload["games"] if "games" in payload else []
-    ranked = _ranked(games)
+    ranked = _ranked(payload.games)
     if not ranked:
         raise ValueError("该账号最近两周没有游玩记录")
 

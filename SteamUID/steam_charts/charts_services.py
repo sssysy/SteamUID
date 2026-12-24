@@ -9,13 +9,6 @@ from gsuid_core.logger import logger
 
 from ..steam_config import SteamConfig
 from ..utils.api.cover import build_store_item_asset_url
-from ..utils.api.models import (
-    AppDetailsEntry,
-    StoreBrowseItem,
-    MostPlayedPayload,
-    WeeklyTopSellersPayload,
-    ConcurrentPlayersPayload,
-)
 from ..utils.downloader import download
 from ..utils.helper.price import price_overview, fetch_price_overviews
 from ..utils.helper.charts import (
@@ -24,8 +17,19 @@ from ..utils.helper.charts import (
     load_concurrent_players,
     load_weekly_top_sellers,
 )
-from ..utils.helper.config import region_cc, region_lang, griddb_cover_key
-from ..utils.helper.game_cover import resolve_cover_names
+from ..utils.helper.config import (
+    region_cc,
+    region_lang,
+    griddb_cover_key,
+    force_steamcmd_game_name,
+)
+from ..utils.api.models.store import AppDetailsEntry, StoreBrowseItem
+from ..utils.api.models.charts import (
+    MostPlayedPayload,
+    WeeklyTopSellersPayload,
+    ConcurrentPlayersPayload,
+)
+from ..utils.helper.game_cover import resolve_cover_names, resolve_pics_cover_names
 from ..utils.helper.game_detail import clean_description, resolve_game_names, preferred_game_names
 from ..utils.render.html.charts_grid import (
     ChartGame,
@@ -74,11 +78,11 @@ def _date_of(timestamp: int) -> str:
 
 
 def _appid_of(item: StoreBrowseItem) -> str:
-    return str(item["appid"]) if "appid" in item else ""
+    return str(item.appid) if item.appid else ""
 
 
 def _name_of(item: StoreBrowseItem) -> str:
-    return item["name"] if "name" in item else ""
+    return item.name
 
 
 def _names_of(picked: Sequence[_Picked]) -> dict[str, str]:
@@ -93,62 +97,53 @@ def _names_of(picked: Sequence[_Picked]) -> dict[str, str]:
 
 def _description_of(item: StoreBrowseItem) -> str:
     """简介：清掉商店文案里的 HTML 残留；条目没带简介时留空。"""
-    if "basic_info" not in item:
+    info = item.basic_info
+    if info is None or not info.short_description:
         return ""
-    info = item["basic_info"]
-    if "short_description" not in info:
-        return ""
-    return clean_description(info["short_description"])
+    return clean_description(info.short_description)
 
 
 def _asset_cover_url(item: StoreBrowseItem) -> str:
     """榜单条目自带的封面直链：优先横板 header，再退主胶囊 / 小胶囊。"""
-    if "assets" not in item:
+    assets = item.assets
+    if assets is None:
         return ""
-    assets = item["assets"]
-    fmt = assets["asset_url_format"] if "asset_url_format" in assets else ""
-    name = ""
-    if "header" in assets:
-        name = assets["header"]
-    elif "main_capsule" in assets:
-        name = assets["main_capsule"]
-    elif "small_capsule" in assets:
-        name = assets["small_capsule"]
+    fmt = assets.asset_url_format
+    name = assets.header or assets.main_capsule or assets.small_capsule
     if not fmt or not name:
         return ""
     return build_store_item_asset_url(fmt, name)
 
 
 def _sale_rows(payload: WeeklyTopSellersPayload) -> list[_Picked]:
-    rows = payload["ranks"] if "ranks" in payload else []
-    return [_Picked(rank=entry["rank"], item=entry["item"]) for entry in rows if "rank" in entry and "item" in entry]
+    return [
+        _Picked(rank=entry.rank, item=entry.item) for entry in payload.ranks if entry.rank and entry.item is not None
+    ]
 
 
 def _now_rows(payload: ConcurrentPlayersPayload) -> list[_Picked]:
-    rows = payload["ranks"] if "ranks" in payload else []
     return [
         _Picked(
-            rank=entry["rank"],
-            item=entry["item"],
-            concurrent=entry["concurrent_in_game"] if "concurrent_in_game" in entry else 0,
-            peak=entry["peak_in_game"] if "peak_in_game" in entry else 0,
+            rank=entry.rank,
+            item=entry.item,
+            concurrent=entry.concurrent_in_game,
+            peak=entry.peak_in_game,
         )
-        for entry in rows
-        if "rank" in entry and "item" in entry
+        for entry in payload.ranks
+        if entry.rank and entry.item is not None
     ]
 
 
 def _week_rows(payload: MostPlayedPayload) -> list[_Picked]:
-    rows = payload["ranks"] if "ranks" in payload else []
     return [
         _Picked(
-            rank=entry["rank"],
-            item=entry["item"],
-            last_rank=entry["last_week_rank"] if "last_week_rank" in entry else 0,
-            peak=entry["peak_in_game"] if "peak_in_game" in entry else 0,
+            rank=entry.rank,
+            item=entry.item,
+            last_rank=entry.last_week_rank,
+            peak=entry.peak_in_game,
         )
-        for entry in rows
-        if "rank" in entry and "item" in entry
+        for entry in payload.ranks
+        if entry.rank and entry.item is not None
     ]
 
 
@@ -156,7 +151,7 @@ def _pick(rows: Sequence[_Picked]) -> list[_Picked]:
     """按 type 过滤非游戏条目，保留 Steam 真实名次并多取候选。"""
     picked: list[_Picked] = []
     for row in rows:
-        if "type" not in row.item or row.item["type"] not in _KEEP_TYPES:
+        if "type" not in row.item.model_fields_set or row.item.type not in _KEEP_TYPES:
             continue
         picked.append(row)
         if len(picked) >= _CANDIDATES:
@@ -165,12 +160,18 @@ def _pick(rows: Sequence[_Picked]) -> list[_Picked]:
 
 
 async def _resolve_covers(picked: Sequence[_Picked]) -> dict[str, str]:
-    """封面落 img_cache：先用榜单自带直链，空结果再走商店详情 / 社区封面兜底。"""
-    appids = [_appid_of(row.item) for row in picked]
-    urls = [_asset_cover_url(row.item) for row in picked]
-    paths = await download(urls, kind="image")
-
+    """封面落 img_cache：开启强制 steamcmd 时优先取 2x，再退榜单直链与常规兜底。"""
+    lang = region_lang()
     covers: dict[str, str] = {}
+    if force_steamcmd_game_name():
+        unique_appids = [appid for appid in dict.fromkeys(_appid_of(row.item) for row in picked) if appid]
+        covers.update(await resolve_pics_cover_names(unique_appids, lang=lang))
+
+    pending_rows = [row for row in picked if _appid_of(row.item) not in covers]
+    appids = [_appid_of(row.item) for row in pending_rows]
+    urls = [_asset_cover_url(row.item) for row in pending_rows]
+    paths = await download(urls, kind="image") if urls else []
+
     missing: list[str] = []
     for appid, path in zip(appids, paths, strict=True):
         if not appid:
@@ -182,7 +183,11 @@ async def _resolve_covers(picked: Sequence[_Picked]) -> dict[str, str]:
 
     if missing:
         fallback = await resolve_cover_names(
-            missing, country=region_cc(), lang=region_lang(), griddb_key=griddb_cover_key()
+            missing,
+            country=region_cc(),
+            lang=lang,
+            griddb_key=griddb_cover_key(),
+            force_steamcmd=False,
         )
         covers.update({appid: name for appid, name in fallback.items() if name})
     return covers
@@ -237,15 +242,15 @@ def _card(
 
 def _sale_value(item: StoreBrowseItem, prices: dict[str, AppDetailsEntry]) -> ChartPrice:
     """价格行：免费 -> 折扣或标价；商店详情查不到时回落榜单自带价。"""
-    if "is_free" in item and item["is_free"]:
+    if item.is_free:
         return ChartPrice(is_free=True, price_text="", original_text="", discount_percent=0)
 
     appid = _appid_of(item)
     overview = price_overview(prices[appid] if appid in prices else None)
     if overview is not None:
-        final = overview["final_formatted"] if "final_formatted" in overview else ""
-        percent = overview["discount_percent"] if "discount_percent" in overview else 0
-        original = overview["initial_formatted"] if "initial_formatted" in overview else ""
+        final = overview.final_formatted
+        percent = overview.discount_percent
+        original = overview.initial_formatted
         if final:
             return ChartPrice(
                 is_free=False,
@@ -254,11 +259,14 @@ def _sale_value(item: StoreBrowseItem, prices: dict[str, AppDetailsEntry]) -> Ch
                 discount_percent=percent,
             )
 
-    option = item["best_purchase_option"] if "best_purchase_option" in item else None
-    if option is not None:
-        text = option["formatted_final_price"] if "formatted_final_price" in option else ""
-        if text:
-            return ChartPrice(is_free=False, price_text=text, original_text="", discount_percent=0)
+    option = item.best_purchase_option
+    if option is not None and option.formatted_final_price:
+        return ChartPrice(
+            is_free=False,
+            price_text=option.formatted_final_price,
+            original_text="",
+            discount_percent=0,
+        )
     return ChartPrice(is_free=False, price_text="", original_text="", discount_percent=0)
 
 
@@ -280,7 +288,7 @@ async def build_hot_chart(period: str) -> bytes:
     else:
         payload = await load_most_played(keys=keys, cooldown=cooldown, country_code=cc, lang=lang)
         picked = _pick(_week_rows(payload))
-        rollup = payload["rollup_date"] if "rollup_date" in payload else 0
+        rollup = payload.rollup_date
         subtitle = f"本周 · 截至 {_date_of(rollup)}"
 
     covers = await _resolve_covers(picked)
@@ -303,7 +311,7 @@ async def build_sale_chart(period: str) -> bytes:
     start: int | None = None
     if period == "上周":
         latest = await load_weekly_top_sellers(keys=keys, cooldown=cooldown, country_code=cc, lang=lang)
-        start = previous_week_start(latest["start_date"] if "start_date" in latest else 0)
+        start = previous_week_start(latest.start_date)
     payload = await load_weekly_top_sellers(
         keys=keys,
         cooldown=cooldown,

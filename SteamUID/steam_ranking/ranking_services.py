@@ -127,7 +127,7 @@ async def _game_badge(appid: str, fallback_name: str) -> RankingBadge:
         resolve_cover_names([appid], country=country, lang=lang, griddb_key=griddb_key),
     )
     name = await preferred_game_name(appid, fallback=name or fallback_name, lang=lang)
-    icon_name = await download_image_name(meta["icon_url"]) if "icon_url" in meta else ""
+    icon_name = await download_image_name(meta.icon_url) if meta.icon_url else ""
     logo_name = icon_name or (covers[appid] if appid in covers else "")
     return RankingBadge(
         name=name or fallback_name,

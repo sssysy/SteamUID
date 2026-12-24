@@ -8,7 +8,6 @@ from collections.abc import Sequence
 from gsuid_core.models import Event
 
 from ..steam_config import SteamConfig
-from ..utils.api.models import OwnedGamesPayload
 from ..utils.helper.bind import get_main_steamid64
 from ..utils.helper.config import region_cc, region_lang, griddb_cover_key
 from ..utils.helper.command import resolve_steamid64
@@ -19,6 +18,7 @@ from ..utils.helper.profile import (
     load_initiator_card_background_name,
 )
 from ..utils.helper.steam_api import fetch_owned_games
+from ..utils.api.models.player import OwnedGamesPayload
 from ..utils.helper.game_cover import resolve_cover_names
 from ..utils.helper.game_detail import resolve_game_names, preferred_game_names
 from ..utils.render.html.pk_card import (
@@ -104,7 +104,7 @@ async def _resolve_pk_steamids(ev: Event) -> list[str]:
 
 def _parse_library(payload: OwnedGamesPayload) -> _PlayerLibrary:
     """将 GetOwnedGames 响应转为只含结构化字段的库存汇总。"""
-    if "games" not in payload or not payload["games"]:
+    if not payload.games:
         return _PlayerLibrary(
             is_public=False,
             total_minutes=0,
@@ -115,14 +115,13 @@ def _parse_library(payload: OwnedGamesPayload) -> _PlayerLibrary:
 
     playtimes: dict[str, int] = {}
     api_names: dict[str, str] = {}
-    for game in payload["games"]:
-        if "appid" not in game:
+    for game in payload.games:
+        if not game.appid:
             continue
-        appid = str(game["appid"])
-        minutes = game["playtime_forever"] if "playtime_forever" in game else 0
-        playtimes[appid] = minutes
-        if "name" in game and game["name"]:
-            api_names[appid] = game["name"]
+        appid = str(game.appid)
+        playtimes[appid] = game.playtime_forever
+        if game.name:
+            api_names[appid] = game.name
 
     if not playtimes:
         return _PlayerLibrary(
